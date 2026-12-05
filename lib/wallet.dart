@@ -39,7 +39,61 @@ class WalletController extends ChangeNotifier {
   bool get hasPinSync => _hasPinCache;
   bool get securityEnabledSync => _securityEnabledCache;
   bool get vaultUnlockedSync => _vaultUnlockedCache;
-  bool get hasStoredVaultSync => _vaultEncryptedCache || _vaultBlobCache != null;
+
+  bool _biometricEnabledCache = false;
+  bool get biometricEnabledSync => _biometricEnabledCache;
+
+  /// Last selected wallet address (public data, safe to show on the lock
+  /// screen before unlock).
+  String? _lastWalletAddressCache;
+  String? get lastWalletAddressSync => _lastWalletAddressCache;
+
+  /// Auto-lock delay in seconds: 0 = lock as soon as the app returns from
+  /// the background, -1 = never. Default 60.
+  int _autoLockSecondsCache = 60;
+  int get autoLockSecondsSync => _autoLockSecondsCache;
+
+  Future<void> setAutoLockSeconds(int seconds) async {
+    _autoLockSecondsCache = seconds;
+    await _storage.write(key: 'auto_lock_seconds', value: '$seconds');
+    notifyListeners();
+  }
+
+  /// Factory reset: erases every locally stored secret and setting and
+  /// returns the controller to a fresh-install state. Backs the lock
+  /// screen's "restore with seed phrase" recovery path.
+  Future<void> wipeAllData() async {
+    await _storage.deleteAll();
+    wallets = [];
+    currentWallet = null;
+    _hasPinCache = false;
+    _securityEnabledCache = false;
+    _vaultEncryptedCache = false;
+    _vaultUnlockedCache = false;
+    _vaultModeCache = null;
+    _vaultBlobCache = null;
+    _vaultSaltCache = null;
+    _vaultKeyCache = null;
+    _biometricEnabledCache = false;
+    _lastWalletAddressCache = null;
+    _autoLockSecondsCache = 60;
+    _networkProfileCache = 'mainnet';
+    _mainnetRpcBaseUrlCache = _mainnetRpcUrl;
+    _mainnetExplorerBaseUrlCache = _mainnetExplorerUrl;
+    _devnetRpcBaseUrlCache = _devnetRpcUrl;
+    _devnetExplorerBaseUrlCache = _devnetExplorerUrl;
+    nonce = 0;
+    publicBalance = 0.0;
+    encryptedBalance = 0.0;
+    encryptedRaw = 0;
+    pendingPrivateTransfers = [];
+    history = [];
+    tokens = [];
+    notifyListeners();
+  }
+
+  bool get hasStoredVaultSync =>
+      _vaultEncryptedCache || _vaultBlobCache != null;
   bool get vaultProtectedByPinSync =>
       _vaultEncryptedCache && _vaultModeCache == 'pin';
   String _networkProfileCache = 'mainnet';
@@ -50,8 +104,7 @@ class WalletController extends ChangeNotifier {
   bool get isDevnetSync => _networkProfileCache == 'devnet';
   bool get isMainnetSync => _networkProfileCache != 'devnet';
   String get networkProfileSync => _networkProfileCache;
-  String get activeNetworkLabelSync =>
-      isDevnetSync ? 'Devnet' : 'Mainnet';
+  String get activeNetworkLabelSync => isDevnetSync ? 'Devnet' : 'Mainnet';
   String get mainnetRpcBaseUrlSync => _mainnetRpcBaseUrlCache;
   String get mainnetExplorerBaseUrlSync => _mainnetExplorerBaseUrlCache;
   String get devnetRpcBaseUrlSync => _devnetRpcBaseUrlCache;
@@ -121,8 +174,7 @@ class WalletController extends ChangeNotifier {
     await _storage.write(
         key: 'devnet_explorer_base_url', value: _devnetExplorerBaseUrlCache);
     await _storage.write(key: 'rpc_base_url', value: rpcBaseUrlSync);
-    await _storage.write(
-        key: 'explorer_base_url', value: explorerBaseUrlSync);
+    await _storage.write(key: 'explorer_base_url', value: explorerBaseUrlSync);
     previousClient.close();
     // Pending claims and bridge history are stored per network profile, so
     // reload them for the profile just selected. Nothing is discarded on a
@@ -140,6 +192,13 @@ class WalletController extends ChangeNotifier {
     await setSecurityEnabled(true);
     if (_vaultUnlockedCache) {
       await _rekeyVaultWithPin(pin);
+    }
+    // The vault key changed with the PIN — refresh the biometric copy so
+    // fingerprint unlock keeps working with the new key.
+    if (_biometricEnabledCache &&
+        _vaultUnlockedCache &&
+        _vaultKeyCache != null) {
+      await _storeBiometricKeyCopy();
     }
     notifyListeners();
   }
@@ -200,14 +259,19 @@ class WalletController extends ChangeNotifier {
     final mainnetExplorerFuture =
         _storage.read(key: 'mainnet_explorer_base_url');
     final devnetRpcFuture = _storage.read(key: 'devnet_rpc_base_url');
-    final devnetExplorerFuture =
-        _storage.read(key: 'devnet_explorer_base_url');
+    final devnetExplorerFuture = _storage.read(key: 'devnet_explorer_base_url');
     final legacyRpcFuture = _storage.read(key: 'rpc_base_url');
     final legacyExplorerFuture = _storage.read(key: 'explorer_base_url');
     _hasPinCache = (await pinFuture) == 'true' || await legacyPinFuture;
     await secFuture;
     _securityEnabledCache = _hasPinCache;
-    _networkProfileCache = (await networkFuture) == 'devnet' ? 'devnet' : 'mainnet';
+    _biometricEnabledCache =
+        (await _storage.read(key: 'biometric_enabled')) == 'true';
+    _lastWalletAddressCache = await _storage.read(key: 'last_selected_wallet');
+    _autoLockSecondsCache =
+        int.tryParse(await _storage.read(key: 'auto_lock_seconds') ?? '') ?? 60;
+    _networkProfileCache =
+        (await networkFuture) == 'devnet' ? 'devnet' : 'mainnet';
     final rawStoredMainnetRpc = (await mainnetRpcFuture)?.trim();
     final storedMainnetRpc = rawStoredMainnetRpc == null
         ? null
@@ -223,14 +287,14 @@ class WalletController extends ChangeNotifier {
         rawLegacyRpcUrl == null ? null : _migrateLegacyRpcUrl(rawLegacyRpcUrl);
     final legacyExplorerUrl = (await legacyExplorerFuture)?.trim();
 
-    _mainnetRpcBaseUrlCache =
-        storedMainnetRpc?.isNotEmpty == true ? storedMainnetRpc! : _mainnetRpcUrl;
+    _mainnetRpcBaseUrlCache = storedMainnetRpc?.isNotEmpty == true
+        ? storedMainnetRpc!
+        : _mainnetRpcUrl;
     _mainnetExplorerBaseUrlCache = storedMainnetExplorer?.isNotEmpty == true
         ? storedMainnetExplorer!
         : _mainnetExplorerUrl;
-    _devnetRpcBaseUrlCache = storedDevnetRpc?.isNotEmpty == true
-        ? storedDevnetRpc!
-        : _devnetRpcUrl;
+    _devnetRpcBaseUrlCache =
+        storedDevnetRpc?.isNotEmpty == true ? storedDevnetRpc! : _devnetRpcUrl;
     _devnetExplorerBaseUrlCache = storedDevnetExplorer?.isNotEmpty == true
         ? storedDevnetExplorer!
         : _devnetExplorerUrl;
@@ -238,7 +302,8 @@ class WalletController extends ChangeNotifier {
     if (legacyRpcUrl?.isNotEmpty == true && storedMainnetRpc == null) {
       _mainnetRpcBaseUrlCache = legacyRpcUrl!;
     }
-    if (legacyExplorerUrl?.isNotEmpty == true && storedMainnetExplorer == null) {
+    if (legacyExplorerUrl?.isNotEmpty == true &&
+        storedMainnetExplorer == null) {
       _mainnetExplorerBaseUrlCache = legacyExplorerUrl!;
     }
 
@@ -246,7 +311,8 @@ class WalletController extends ChangeNotifier {
       if (storedDevnetRpc == null && legacyRpcUrl?.isNotEmpty == true) {
         _devnetRpcBaseUrlCache = legacyRpcUrl!;
       }
-      if (storedDevnetExplorer == null && legacyExplorerUrl?.isNotEmpty == true) {
+      if (storedDevnetExplorer == null &&
+          legacyExplorerUrl?.isNotEmpty == true) {
         _devnetExplorerBaseUrlCache = legacyExplorerUrl!;
       }
     }
@@ -282,9 +348,12 @@ class WalletController extends ChangeNotifier {
       await _persistVault(mode: 'device');
       await _storage.delete(key: 'wallets');
       if (currentWallet != null) {
-        await _storage.write(key: 'last_selected_wallet', value: currentWallet!.address);
+        await _storage.write(
+            key: 'last_selected_wallet', value: currentWallet!.address);
       }
-    } else if (_vaultEncryptedCache && _vaultModeCache == 'device' && !_hasPinCache) {
+    } else if (_vaultEncryptedCache &&
+        _vaultModeCache == 'device' &&
+        !_hasPinCache) {
       await loadWallets();
     }
   }
@@ -343,7 +412,8 @@ class WalletController extends ChangeNotifier {
 
   Future<void> _persistVault({String? mode}) async {
     final data = jsonEncode(wallets.map((w) => w.toJson()).toList());
-    final effectiveMode = mode ?? _vaultModeCache ?? (_hasPinCache ? 'pin' : 'device');
+    final effectiveMode =
+        mode ?? _vaultModeCache ?? (_hasPinCache ? 'pin' : 'device');
     SecretKey key;
     String? saltB64 = _vaultSaltCache;
 
@@ -389,7 +459,8 @@ class WalletController extends ChangeNotifier {
     await _storage.write(key: 'wallet_vault', value: _vaultBlobCache);
   }
 
-  Future<SecretKey> _resolveVaultKeyForUnlock(WalletVaultEnvelope envelope) async {
+  Future<SecretKey> _resolveVaultKeyForUnlock(
+      WalletVaultEnvelope envelope) async {
     if (envelope.mode == 'pin') {
       final saltB64 = envelope.saltB64;
       if (saltB64 == null || saltB64.isEmpty) {
@@ -430,18 +501,48 @@ class WalletController extends ChangeNotifier {
   }
 
   Future<void> _storePinVerifier(String pin) async {
+    // v2 verifier: PBKDF2-HMAC-SHA256 — the same KDF that protects the
+    // vault itself — so a leaked verifier cannot be brute-forced at raw
+    // SHA-256 speeds. Legacy verifier keys are removed on write.
     final salt = randomBytes(16);
-    final digest = crypto_hash.sha256.convert(utf8.encode(
-      '${base64Encode(salt)}|$pin',
-    ));
-    await _storage.write(key: 'pin_verifier_salt', value: base64Encode(salt));
-    await _storage.write(key: 'pin_verifier_hash', value: base64Encode(digest.bytes));
+    final key = await deriveVaultKeyFromPin(pin, salt);
+    final digest = await key.extractBytes();
+    await _storage.write(
+        key: 'pin_verifier_v2_salt', value: base64Encode(salt));
+    await _storage.write(
+        key: 'pin_verifier_v2_hash', value: base64Encode(digest));
+    await _storage.delete(key: 'pin_verifier_salt');
+    await _storage.delete(key: 'pin_verifier_hash');
+  }
+
+  bool _constantTimeEquals(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
   }
 
   Future<bool> _checkPinVerifier(String pin) async {
+    final v2Salt = await _storage.read(key: 'pin_verifier_v2_salt');
+    final v2Hash = await _storage.read(key: 'pin_verifier_v2_hash');
+    if (v2Salt != null &&
+        v2Hash != null &&
+        v2Salt.isNotEmpty &&
+        v2Hash.isNotEmpty) {
+      final key = await deriveVaultKeyFromPin(pin, base64Decode(v2Salt));
+      final digest = await key.extractBytes();
+      return _constantTimeEquals(digest, base64Decode(v2Hash));
+    }
+    // Legacy v1 verifier (single fast SHA-256) — still accepted once; the
+    // caller upgrades it to v2 after a successful unlock.
     final saltB64 = await _storage.read(key: 'pin_verifier_salt');
     final hashB64 = await _storage.read(key: 'pin_verifier_hash');
-    if (saltB64 == null || hashB64 == null || saltB64.isEmpty || hashB64.isEmpty) {
+    if (saltB64 == null ||
+        hashB64 == null ||
+        saltB64.isEmpty ||
+        hashB64.isEmpty) {
       final legacyPin = await _storage.read(key: 'user_pin');
       if (legacyPin != null) return legacyPin == pin;
       return false;
@@ -449,19 +550,116 @@ class WalletController extends ChangeNotifier {
     final digest = crypto_hash.sha256.convert(utf8.encode(
       '$saltB64|$pin',
     ));
-    return base64Encode(digest.bytes) == hashB64;
+    return _constantTimeEquals(digest.bytes, base64Decode(hashB64));
+  }
+
+  // --- PIN brute-force throttling -------------------------------------------
+  // Failed unlock attempts are counted in secure storage (so an app restart
+  // does not reset them). From the 5th failure the vault refuses unlocks for
+  // an escalating cooldown: 30s, 60s, 120s, 300s, then 900s.
+  static const int _pinFreeAttempts = 5;
+
+  Future<int> pinLockoutSecondsRemaining() async {
+    final until =
+        int.tryParse(await _storage.read(key: 'pin_lockout_until_ms') ?? '');
+    if (until == null) return 0;
+    final remaining = until - DateTime.now().millisecondsSinceEpoch;
+    return remaining <= 0 ? 0 : (remaining / 1000).ceil();
+  }
+
+  Future<int> pinFailedAttempts() async {
+    return int.tryParse(
+            await _storage.read(key: 'pin_failed_attempts') ?? '') ??
+        0;
+  }
+
+  Future<void> _recordPinFailure() async {
+    final attempts = await pinFailedAttempts() + 1;
+    await _storage.write(key: 'pin_failed_attempts', value: '$attempts');
+    if (attempts >= _pinFreeAttempts) {
+      const schedule = [30, 60, 120, 300, 900];
+      var idx = attempts - _pinFreeAttempts;
+      if (idx >= schedule.length) idx = schedule.length - 1;
+      final until =
+          DateTime.now().millisecondsSinceEpoch + schedule[idx] * 1000;
+      await _storage.write(key: 'pin_lockout_until_ms', value: '$until');
+    }
+  }
+
+  Future<void> _resetPinFailures() async {
+    await _storage.delete(key: 'pin_failed_attempts');
+    await _storage.delete(key: 'pin_lockout_until_ms');
+  }
+
+  // --- Biometric (fingerprint / face) unlock --------------------------------
+  // Opt-in convenience: enabling stores a copy of the current vault key in
+  // secure storage, released in-app only after a successful biometric
+  // prompt — the same protection class as 'device' vault mode. The PIN
+  // stays the root of trust; changing the PIN refreshes the copy, and
+  // disabling deletes it.
+
+  Future<void> _storeBiometricKeyCopy() async {
+    final key = _vaultKeyCache;
+    if (key == null) throw StateError('Vault is locked');
+    final bytes = await key.extractBytes();
+    await _storage.write(
+        key: 'biometric_vault_key', value: base64Encode(bytes));
+  }
+
+  Future<void> setBiometricEnabled(bool enabled) async {
+    if (enabled) {
+      if (!_vaultUnlockedCache) throw StateError('Unlock the vault first');
+      await _storeBiometricKeyCopy();
+      await _storage.write(key: 'biometric_enabled', value: 'true');
+      _biometricEnabledCache = true;
+    } else {
+      await _storage.delete(key: 'biometric_vault_key');
+      await _storage.write(key: 'biometric_enabled', value: 'false');
+      _biometricEnabledCache = false;
+    }
+    notifyListeners();
+  }
+
+  Future<bool> get biometricOffered async =>
+      (await _storage.read(key: 'biometric_offered')) == 'true';
+
+  Future<void> markBiometricOffered() async {
+    await _storage.write(key: 'biometric_offered', value: 'true');
+  }
+
+  Future<bool> unlockWithBiometricKey() async {
+    try {
+      if (!_biometricEnabledCache) return false;
+      final b64 = await _storage.read(key: 'biometric_vault_key');
+      if (b64 == null || b64.isEmpty) return false;
+      final ok = await _openVaultWithKey(SecretKey(base64Decode(b64)));
+      if (!ok) {
+        // The copy no longer opens the vault (vault was re-created or the
+        // PIN changed outside setPin): drop it instead of looping failures.
+        await setBiometricEnabled(false);
+      }
+      return ok;
+    } catch (e) {
+      debugPrint('Biometric unlock error: $e');
+      await setBiometricEnabled(false);
+      return false;
+    }
   }
 
   Future<bool> unlockVault(String pin) async {
     try {
-      if (!await _checkPinVerifier(pin)) {
+      if (await pinLockoutSecondsRemaining() > 0) {
         return false;
       }
-      final hasLegacyPin = await _storage.containsKey(key: 'user_pin');
-      final hasVerifier =
-          await _storage.containsKey(key: 'pin_verifier_hash') &&
-          await _storage.containsKey(key: 'pin_verifier_salt');
-      if (hasLegacyPin && !hasVerifier) {
+      if (!await _checkPinVerifier(pin)) {
+        await _recordPinFailure();
+        return false;
+      }
+      await _resetPinFailures();
+      // Upgrade any legacy verifier (plaintext-era PIN or fast SHA-256) to
+      // the PBKDF2 v2 verifier now that the PIN is known-good.
+      final hasV2 = await _storage.containsKey(key: 'pin_verifier_v2_hash');
+      if (!hasV2) {
         await _storePinVerifier(pin);
         await _storage.delete(key: 'user_pin');
       }
@@ -480,7 +678,8 @@ class WalletController extends ChangeNotifier {
         currentWallet = wallets.isEmpty ? null : wallets.first;
         _vaultModeCache = 'pin';
         _vaultSaltCache ??= base64Encode(randomBytes(16));
-        _vaultKeyCache = await deriveVaultKeyFromPin(pin, base64Decode(_vaultSaltCache!));
+        _vaultKeyCache =
+            await deriveVaultKeyFromPin(pin, base64Decode(_vaultSaltCache!));
         await _persistVault(mode: 'pin');
         await _storage.delete(key: 'wallets');
         return true;
@@ -495,39 +694,53 @@ class WalletController extends ChangeNotifier {
         if (envelope.saltB64 == null || envelope.saltB64!.isEmpty) {
           return false;
         }
-        secretKey = await deriveVaultKeyFromPin(pin, base64Decode(envelope.saltB64!));
+        secretKey =
+            await deriveVaultKeyFromPin(pin, base64Decode(envelope.saltB64!));
       } else {
         secretKey = await _resolveVaultKeyForUnlock(envelope);
       }
-      final clear = await decryptTextWithKey(envelope.blobB64, secretKey);
-      final List<dynamic> list = jsonDecode(clear);
-      wallets = await _repairWalletList(
-        list
-            .whereType<Map>()
-            .map((e) => Wallet.fromJson(Map<String, dynamic>.from(e)))
-            .toList(),
-      );
-      _vaultUnlockedCache = true;
-      _vaultKeyCache = secretKey;
-      _vaultModeCache = envelope.mode;
-      _vaultSaltCache = envelope.saltB64;
-      if (envelope.mode == 'device' && _hasPinCache) {
-        await _rekeyVaultWithPin(pin);
-      }
-      if (wallets.isNotEmpty) {
-        final lastAddr = await _storage.read(key: 'last_selected_wallet');
-        if (lastAddr != null && wallets.any((w) => w.address == lastAddr)) {
-          currentWallet = wallets.firstWhere((w) => w.address == lastAddr);
-        } else {
-          currentWallet = wallets.first;
-        }
-      }
-      notifyListeners();
-      return true;
+      return await _openVaultWithKey(secretKey, pin: pin);
     } catch (e) {
       debugPrint("Vault unlock error: $e");
       return false;
     }
+  }
+
+  /// Decrypts the vault blob with [secretKey] and loads the wallets into
+  /// memory. Shared by PIN unlock and biometric unlock. When [pin] is given
+  /// and the vault still uses a device key, the vault is re-keyed to the PIN.
+  Future<bool> _openVaultWithKey(SecretKey secretKey, {String? pin}) async {
+    if (_vaultBlobCache == null || _vaultBlobCache!.isEmpty) return false;
+    final envelope = decodeVaultEnvelope(_vaultBlobCache!);
+    if (envelope == null) {
+      return false;
+    }
+    final clear = await decryptTextWithKey(envelope.blobB64, secretKey);
+    final List<dynamic> list = jsonDecode(clear);
+    wallets = await _repairWalletList(
+      list
+          .whereType<Map>()
+          .map((e) => Wallet.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+    );
+    _vaultUnlockedCache = true;
+    _vaultKeyCache = secretKey;
+    _vaultModeCache = envelope.mode;
+    _vaultSaltCache = envelope.saltB64;
+    if (pin != null && envelope.mode == 'device' && _hasPinCache) {
+      await _rekeyVaultWithPin(pin);
+    }
+    if (wallets.isNotEmpty) {
+      final lastAddr = await _storage.read(key: 'last_selected_wallet');
+      if (lastAddr != null && wallets.any((w) => w.address == lastAddr)) {
+        currentWallet = wallets.firstWhere((w) => w.address == lastAddr);
+      } else {
+        currentWallet = wallets.first;
+      }
+      _lastWalletAddressCache = currentWallet?.address;
+    }
+    notifyListeners();
+    return true;
   }
 
   Future<void> selectWallet(Wallet w) async {
@@ -1399,13 +1612,15 @@ class WalletController extends ChangeNotifier {
 
   /// Estimated swap output from the constant-product pool, in raw units.
   BigInt swapQuoteRaw(BigInt inputRaw, bool octToToken) {
-    final reserveIn = BigInt.tryParse(
-            octToToken ? swapReserveOctRaw : swapReserveTokenRaw) ??
-        BigInt.zero;
-    final reserveOut = BigInt.tryParse(
-            octToToken ? swapReserveTokenRaw : swapReserveOctRaw) ??
-        BigInt.zero;
-    if (inputRaw <= BigInt.zero || reserveIn <= BigInt.zero || reserveOut <= BigInt.zero) {
+    final reserveIn =
+        BigInt.tryParse(octToToken ? swapReserveOctRaw : swapReserveTokenRaw) ??
+            BigInt.zero;
+    final reserveOut =
+        BigInt.tryParse(octToToken ? swapReserveTokenRaw : swapReserveOctRaw) ??
+            BigInt.zero;
+    if (inputRaw <= BigInt.zero ||
+        reserveIn <= BigInt.zero ||
+        reserveOut <= BigInt.zero) {
       return BigInt.zero;
     }
     return (inputRaw * reserveOut) ~/ (reserveIn + inputRaw);
@@ -1558,7 +1773,8 @@ class WalletController extends ChangeNotifier {
       final header =
           await rpc.bridgeSignerCall('bridgeHeader', [entry['epoch']]);
       if (header is Map) {
-        final count = int.tryParse(header['message_count']?.toString() ?? '0') ?? 0;
+        final count =
+            int.tryParse(header['message_count']?.toString() ?? '0') ?? 0;
         if (count > 0) entry['status'] = 'claimable';
         entry['last_error'] = null;
       } else {
@@ -1593,11 +1809,9 @@ class WalletController extends ChangeNotifier {
     });
     await addWallet(
         data['address']!, data['privateKeyBase64']!, mnemonic, nextIndex);
-    final created =
-        wallets.where((w) => w.address == data['address']).toList();
+    final created = wallets.where((w) => w.address == data['address']).toList();
     if (created.isEmpty) return null;
-    await updateWallet(created.first.address,
-        name: 'Account ${nextIndex + 1}');
+    await updateWallet(created.first.address, name: 'Account ${nextIndex + 1}');
     return wallets.firstWhere((w) => w.address == data['address']);
   }
 
@@ -1934,7 +2148,8 @@ class WalletController extends ChangeNotifier {
       try {
         await ensurePvacRegistered(wallet: wallet, showProgress: false);
       } catch (e) {
-        debugPrint("Background PVAC registration failed for ${wallet.address}: $e");
+        debugPrint(
+            "Background PVAC registration failed for ${wallet.address}: $e");
       } finally {
         _pvacRegistrationInFlight.remove(wallet.address);
       }
@@ -2276,24 +2491,30 @@ class WalletController extends ChangeNotifier {
     try {
       final client = http.Client();
       try {
-        final priceRes = await client.get(Uri.parse(
-          'https://api.coingecko.com/api/v3/simple/price'
-          '?ids=octra&vs_currencies=usd&include_24hr_change=true',
-        )).timeout(const Duration(seconds: 10));
+        final priceRes = await client
+            .get(Uri.parse(
+              'https://api.coingecko.com/api/v3/simple/price'
+              '?ids=octra&vs_currencies=usd&include_24hr_change=true',
+            ))
+            .timeout(const Duration(seconds: 10));
 
         if (priceRes.statusCode == 200) {
           final data = jsonDecode(priceRes.body) as Map?;
           final octraData = data?['octra'] as Map?;
           if (octraData != null) {
             octPrice = (octraData['usd'] as num?)?.toDouble() ?? octPrice;
-            priceChange24h = (octraData['usd_24h_change'] as num?)?.toDouble() ?? priceChange24h;
+            priceChange24h =
+                (octraData['usd_24h_change'] as num?)?.toDouble() ??
+                    priceChange24h;
           }
         }
 
-        final chartRes = await client.get(Uri.parse(
-          'https://api.coingecko.com/api/v3/coins/octra/market_chart'
-          '?vs_currency=usd&days=7',
-        )).timeout(const Duration(seconds: 10));
+        final chartRes = await client
+            .get(Uri.parse(
+              'https://api.coingecko.com/api/v3/coins/octra/market_chart'
+              '?vs_currency=usd&days=7',
+            ))
+            .timeout(const Duration(seconds: 10));
 
         if (chartRes.statusCode == 200) {
           final data = jsonDecode(chartRes.body) as Map?;

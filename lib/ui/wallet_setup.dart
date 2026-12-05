@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -21,11 +23,33 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
   bool _isImporting = false;
   bool _isLoading = false;
   Map<String, String>? _generatedData;
+  String? _copiedLabel;
+  Timer? _clipboardTimer;
+  Timer? _copiedTimer;
 
   @override
   void dispose() {
+    _clipboardTimer?.cancel();
+    _copiedTimer?.cancel();
     _importController.dispose();
     super.dispose();
+  }
+
+  /// Copies a secret, confirms with haptics + a transient "Copied" label,
+  /// and wipes the clipboard after 45 seconds so the seed or key does not
+  /// linger for other apps to read.
+  void _copySecret(String value, String label) {
+    Clipboard.setData(ClipboardData(text: value));
+    HapticFeedback.mediumImpact();
+    setState(() => _copiedLabel = label);
+    _copiedTimer?.cancel();
+    _copiedTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copiedLabel = null);
+    });
+    _clipboardTimer?.cancel();
+    _clipboardTimer = Timer(const Duration(seconds: 45), () {
+      Clipboard.setData(const ClipboardData(text: ''));
+    });
   }
 
   /// Asks for a PIN if needed, plays the success animation, then enters the app.
@@ -275,14 +299,16 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
               const SizedBox(height: 8),
               CupertinoButton(
                 padding: EdgeInsets.zero,
-                child: const Row(children: [
-                  Icon(CupertinoIcons.doc_on_doc),
-                  SizedBox(width: 8),
-                  Text("Copy Phrase")
+                child: Row(children: [
+                  Icon(_copiedLabel == 'phrase'
+                      ? CupertinoIcons.check_mark
+                      : CupertinoIcons.doc_on_doc),
+                  const SizedBox(width: 8),
+                  Text(_copiedLabel == 'phrase'
+                      ? "Copied — clipboard clears in 45s"
+                      : "Copy Phrase")
                 ]),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: mnemonic));
-                },
+                onPressed: () => _copySecret(mnemonic, 'phrase'),
               ),
               const SizedBox(height: 24),
               Text("Private Key",
@@ -306,14 +332,16 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
               const SizedBox(height: 8),
               CupertinoButton(
                 padding: EdgeInsets.zero,
-                child: const Row(children: [
-                  Icon(CupertinoIcons.doc_on_doc),
-                  SizedBox(width: 8),
-                  Text("Copy Private Key")
+                child: Row(children: [
+                  Icon(_copiedLabel == 'key'
+                      ? CupertinoIcons.check_mark
+                      : CupertinoIcons.doc_on_doc),
+                  const SizedBox(width: 8),
+                  Text(_copiedLabel == 'key'
+                      ? "Copied — clipboard clears in 45s"
+                      : "Copy Private Key")
                 ]),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: privKey));
-                },
+                onPressed: () => _copySecret(privKey, 'key'),
               ),
               const SizedBox(height: 40),
               SizedBox(
@@ -345,8 +373,8 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
       decoration: BoxDecoration(
         color: CupertinoColors.destructiveRed.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
-        border:
-            Border.all(color: CupertinoColors.destructiveRed.withValues(alpha: 0.3)),
+        border: Border.all(
+            color: CupertinoColors.destructiveRed.withValues(alpha: 0.3)),
       ),
       child: Row(
         children: [

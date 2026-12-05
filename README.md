@@ -11,6 +11,7 @@
   <img src="https://img.shields.io/badge/Flutter-02569B?style=for-the-badge&logo=flutter&logoColor=white" />
   <img src="https://img.shields.io/badge/Dart-0175C2?style=for-the-badge&logo=dart&logoColor=white" />
   <img src="https://img.shields.io/badge/Security-Encrypted-green?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/Version-1.3.1-blue?style=for-the-badge" />
 
 </div>
 
@@ -25,7 +26,13 @@ device through native libraries packaged in the app, not through a server.
 ### 🔐 Security First
 * **Non-Custodial**: You own your keys.
 * **PIN Protection**: Local wallet access is protected with a custom PIN.
-* **Biometric Auth**: Face ID / fingerprint unlock where the platform supports it.
+* **Encrypted Vault**: Wallets live in an AES-256-GCM vault whose key is derived from the PIN with PBKDF2-HMAC-SHA256 (150k iterations). The PIN verifier uses the same KDF (v2) — legacy verifiers upgrade silently on unlock.
+* **Biometric Auth (v1.3.1)**: Optional fingerprint / face unlock, offered after PIN unlock and toggleable in Security settings; the PIN always remains the fallback and root of trust.
+* **Auto-Lock (v1.3.1)**: The vault locks after the app spends time in the background (Instant / 1 min / 5 min / Never).
+* **Brute-Force Lockout (v1.3.1)**: 5 free PIN attempts, then escalating cooldowns up to 15 minutes, counted in secure storage.
+* **Screenshot Protection (v1.3.1)**: App content is blocked from screenshots, screen recordings and the recent-apps preview (FLAG_SECURE).
+* **Seed Recovery (v1.3.1)**: "Forgot PIN? Restore with seed phrase" on the lock screen wipes the device copy and restarts at setup.
+* **Clipboard Hygiene (v1.3.1)**: Copied seed phrases and private keys auto-clear after 45 seconds.
 * **Encrypted Storage**: Sensitive data is stored securely using device storage.
 
 ### 💸 Wallet Operations
@@ -71,12 +78,20 @@ The Android release APK packages `liboctra_core.so`, OpenSSL `libcrypto.so`, and
 by CI; a committed Flutter iOS app target is still required before App Store
 packaging.
 
-Technical docs live in [`docs/`](docs/).
+Technical docs live in [`docs/`](docs/). Start with the
+[**code structure map**](docs/code-structure.md) — where everything lives,
+how the layers talk, and where to make a change. The lock-screen and
+startup security audit is in
+[`docs/lock-screen.md`](docs/lock-screen.md).
 
 GitHub Actions setup is documented in
 [`docs/github-actions-build.md`](docs/github-actions-build.md).
 
 Release notes:
+- [v1.3.1](docs/release-notes-v1.3.1.md) — Lock screen & startup: fingerprint unlock, auto-lock, brute-force lockout, seed recovery
+- [v1.3.0](docs/release-notes-v1.3.0.md) — Upstream PVAC sync, Exchange tab (Swap/Bridge), HD accounts, address book
+- [v1.2.0](docs/release-notes-v1.2.0.md)
+- [v1.1.0](docs/release-notes-v1.1.0.md)
 - [v1.0.2](docs/release-notes-v1.0.2.md) — Portfolio tab, bug fixes
 - [v1.0.1](docs/release-notes-v1.0.1.md) — First production APK release
 - [v1.0.0](docs/release-notes-v1.0.0.md) — Initial release
@@ -93,8 +108,9 @@ Get the latest production APK from the
 ## 🛠️ Build from Source
 
 ### Prerequisites
-* [Flutter SDK](https://flutter.dev/docs/get-started/install) (3.5+)
-* Dart SDK (3.0+)
+* [Flutter SDK](https://flutter.dev/docs/get-started/install) **3.35.7** (the version CI is pinned to)
+* Dart SDK (bundled with Flutter)
+* Java 17 (Android builds)
 * Android Studio / VS Code
 
 ### Steps

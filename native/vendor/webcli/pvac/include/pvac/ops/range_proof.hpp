@@ -1,12 +1,16 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2023-2026 Octra Labs <dev@octra.org>
+
 #pragma once
 
 #include <cstdint>
 #include <vector>
 #include <array>
-#include <thread>
 #include <algorithm>
 #include <stdexcept>
+#include <exception>
 
+#include "../core/lanes.hpp"
 #include "../core/types.hpp"
 #include "verify_zero.hpp"
 #include "verify_zero_circuit.hpp"
@@ -22,6 +26,19 @@ static constexpr size_t RANGE_MAX_VALUE_EDGES = 65536;
 static constexpr size_t RANGE_MAX_BIT_LAYERS = 4;
 static constexpr size_t RANGE_MAX_BIT_EDGES = 8192;
 static constexpr size_t RANGE_MAX_SLOTS = 1;
+
+namespace detail {
+
+template<class F>
+inline void range_run(unsigned lanes, F worker) {
+    const size_t chunk = (RANGE_BITS + lanes - 1) / lanes;
+    const size_t parts = (RANGE_BITS + chunk - 1) / chunk;
+    lane_run(parts, parts - 1, [&](size_t part) {
+        worker(part * chunk, std::min(part * chunk + chunk, RANGE_BITS));
+    });
+}
+
+}
 
 struct RangeProof {
 
@@ -53,52 +70,45 @@ inline RangeProof make_range_proof(
     const PubKey& pk,
     const SecKey& sk,
     const Cipher& ct_value,
-    uint64_t value
+    uint64_t value,
+    ScalarRule rule = ScalarRule::Prior,
+    bool keyed = false
 ) {
     if (!range_value_cipher_ok(pk, ct_value))
         throw std::runtime_error("pvac: range proof value rejected");
+    detail::check_index_count(8, pk.prm.B);
     RangeProof rp;
     rp.ct_bit.resize(RANGE_BITS);
     rp.bit_proofs.resize(RANGE_BITS);
 
-    unsigned hw = std::thread::hardware_concurrency();
-    unsigned n_threads = (hw > 1) ? std::min(hw, (unsigned)RANGE_BITS) : 1;
+    const unsigned n_threads = static_cast<unsigned>(std::min(lane_limit(), RANGE_BITS));
 
     if (n_threads <= 1) {
         for (size_t i = 0; i < RANGE_BITS; ++i) {
             uint64_t b_i = (value >> i) & 1;
             rp.ct_bit[i] = enc_value(pk, sk, b_i);
-            auto ct_b_m1 = ct_sub_const(pk, rp.ct_bit[i], (uint64_t)1);
+            auto ct_b_m1 = ct_sub_const(pk, rp.ct_bit[i], (uint64_t)1, rule == ScalarRule::Wide);
             uint8_t mul_seed[32];
             for (int k = 0; k < 32; ++k)
                 mul_seed[k] = (uint8_t)((i * 37 + k * 13 + 0xA0) & 0xFF);
-            auto ct_check = ct_mul_seeded(pk, rp.ct_bit[i], ct_b_m1, mul_seed);
-            rp.bit_proofs[i] = make_zero_proof(pk, sk, ct_check);
+            auto ct_check = ct_mul_seeded(pk, rp.ct_bit[i], ct_b_m1, mul_seed, 8, rule == ScalarRule::Wide);
+            rp.bit_proofs[i] = make_zero_proof(pk, sk, ct_check, rule, keyed);
         }
     } else {
         auto worker = [&](size_t from, size_t to) {
             for (size_t i = from; i < to; ++i) {
                 uint64_t b_i = (value >> i) & 1;
                 rp.ct_bit[i] = enc_value(pk, sk, b_i);
-                auto ct_b_m1 = ct_sub_const(pk, rp.ct_bit[i], (uint64_t)1);
+                auto ct_b_m1 = ct_sub_const(pk, rp.ct_bit[i], (uint64_t)1, rule == ScalarRule::Wide);
                 uint8_t mul_seed[32];
                 for (int k = 0; k < 32; ++k)
                     mul_seed[k] = (uint8_t)((i * 37 + k * 13 + 0xA0) & 0xFF);
-                auto ct_check = ct_mul_seeded(pk, rp.ct_bit[i], ct_b_m1, mul_seed);
-                rp.bit_proofs[i] = make_zero_proof(pk, sk, ct_check);
+                auto ct_check = ct_mul_seeded(pk, rp.ct_bit[i], ct_b_m1, mul_seed, 8, rule == ScalarRule::Wide);
+                rp.bit_proofs[i] = make_zero_proof(pk, sk, ct_check, rule, keyed);
             }
         };
 
-        std::vector<std::thread> threads;
-        size_t chunk = (RANGE_BITS + n_threads - 1) / n_threads;
-        for (unsigned t = 0; t < n_threads; ++t) {
-            size_t from = t * chunk;
-            size_t to = std::min(from + chunk, RANGE_BITS);
-            if (from < to)
-                threads.emplace_back(worker, from, to);
-        }
-        for (auto& th : threads)
-            th.join();
+        detail::range_run(n_threads, worker);
     }
 
     Cipher ct_sum = rp.ct_bit[0];
@@ -119,7 +129,7 @@ inline RangeProof make_range_proof(
 
     auto ct_lc_diff = ct_sub(pk, ct_sum, ct_value);
 
-    rp.lc_proof = make_zero_proof(pk, sk, ct_lc_diff);
+    rp.lc_proof = make_zero_proof(pk, sk, ct_lc_diff, rule, keyed);
 
     return rp;
 }
@@ -127,7 +137,9 @@ inline RangeProof make_range_proof(
 inline bool verify_range(
     const PubKey& pk,
     const Cipher& ct_value,
-    const RangeProof& rp
+    const RangeProof& rp,
+    ScalarRule rule = ScalarRule::Prior,
+    bool keyed = false
 ) {
     if (!range_value_cipher_ok(pk, ct_value)) return false;
 
@@ -136,43 +148,37 @@ inline bool verify_range(
     for (const auto& ct_bit : rp.ct_bit)
         if (!range_bit_cipher_ok(pk, ct_bit, ct_value.slots))
             return false;
+    if (!detail::index_count_ok(8, pk.prm.B)
+        && std::any_of(rp.ct_bit.begin(), rp.ct_bit.end(),
+            [](const Cipher& ct) { return !ct.L.empty(); }))
+        return false;
 
-    unsigned hw = std::thread::hardware_concurrency();
-    unsigned n_threads = (hw > 1) ? std::min(hw, (unsigned)RANGE_BITS) : 1;
-    std::vector<bool> results(RANGE_BITS, false);
+    const unsigned n_threads = static_cast<unsigned>(std::min(lane_limit(), RANGE_BITS));
+    std::vector<uint8_t> results(RANGE_BITS, 0);
 
     if (n_threads <= 1) {
         for (size_t i = 0; i < RANGE_BITS; ++i) {
-            auto ct_b_m1 = ct_sub_const(pk, rp.ct_bit[i], (uint64_t)1);
+            auto ct_b_m1 = ct_sub_const(pk, rp.ct_bit[i], (uint64_t)1, rule == ScalarRule::Wide);
             uint8_t mul_seed[32];
             for (int k = 0; k < 32; ++k)
                 mul_seed[k] = (uint8_t)((i * 37 + k * 13 + 0xA0) & 0xFF);
-            auto ct_check = ct_mul_seeded(pk, rp.ct_bit[i], ct_b_m1, mul_seed);
-            if (!verify_zero(pk, ct_check, rp.bit_proofs[i]))
+            auto ct_check = ct_mul_seeded(pk, rp.ct_bit[i], ct_b_m1, mul_seed, 8, rule == ScalarRule::Wide);
+            if (!verify_zero(pk, ct_check, rp.bit_proofs[i], rule, keyed))
                 return false;
         }
     } else {
         auto worker = [&](size_t from, size_t to) {
             for (size_t i = from; i < to; ++i) {
-                auto ct_b_m1 = ct_sub_const(pk, rp.ct_bit[i], (uint64_t)1);
+                auto ct_b_m1 = ct_sub_const(pk, rp.ct_bit[i], (uint64_t)1, rule == ScalarRule::Wide);
                 uint8_t mul_seed[32];
                 for (int k = 0; k < 32; ++k)
                     mul_seed[k] = (uint8_t)((i * 37 + k * 13 + 0xA0) & 0xFF);
-                auto ct_check = ct_mul_seeded(pk, rp.ct_bit[i], ct_b_m1, mul_seed);
-                results[i] = verify_zero(pk, ct_check, rp.bit_proofs[i]);
+                auto ct_check = ct_mul_seeded(pk, rp.ct_bit[i], ct_b_m1, mul_seed, 8, rule == ScalarRule::Wide);
+                results[i] = verify_zero(pk, ct_check, rp.bit_proofs[i], rule, keyed);
             }
         };
 
-        std::vector<std::thread> threads;
-        size_t chunk = (RANGE_BITS + n_threads - 1) / n_threads;
-        for (unsigned t = 0; t < n_threads; ++t) {
-            size_t from = t * chunk;
-            size_t to = std::min(from + chunk, RANGE_BITS);
-            if (from < to)
-                threads.emplace_back(worker, from, to);
-        }
-        for (auto& th : threads)
-            th.join();
+        detail::range_run(n_threads, worker);
 
         for (size_t i = 0; i < RANGE_BITS; ++i) {
             if (!results[i]) return false;
@@ -195,13 +201,12 @@ inline bool verify_range(
 
     auto ct_lc_diff = ct_sub(pk, ct_sum, ct_value);
 
-    if (!verify_zero(pk, ct_lc_diff, rp.lc_proof)) {
+    if (!verify_zero(pk, ct_lc_diff, rp.lc_proof, rule, keyed)) {
         return false;
     }
 
     return true;
 }
-
 
 struct AggregatedRangeProof {
     std::vector<Cipher> ct_bit;
@@ -229,7 +234,7 @@ inline void prepare_bit(
     out.ct_check = ct_mul_seeded(pk, ct_bit_i, ct_b_m1, mul_seed);
 
     size_t nL = out.ct_check.L.size();
-    size_t S  = out.ct_check.slots;
+    size_t S = out.ct_check.slots;
 
     std::vector<std::vector<Fp>> cache(nL);
     std::vector<uint8_t> st(nL, 0);
@@ -254,7 +259,7 @@ inline void prepare_lc(
     out.ct_check = ct_lc_diff;
 
     size_t nL = ct_lc_diff.L.size();
-    size_t S  = ct_lc_diff.slots;
+    size_t S = ct_lc_diff.slots;
 
     std::vector<std::vector<Fp>> cache(nL);
     std::vector<uint8_t> st(nL, 0);
@@ -280,7 +285,7 @@ inline Cipher compute_lc_diff(
     for (size_t i = 1; i < RANGE_BITS; ++i) {
         Fp power_of_two;
         if (i < 64) power_of_two = fp_from_u64(1ULL << i);
-        else        power_of_two = fp_from_words(0, 1ULL << (i - 64));
+        else power_of_two = fp_from_words(0, 1ULL << (i - 64));
         ct_sum = ct_add(pk, ct_sum, ct_scale(pk, ct_bit[i], power_of_two));
     }
     return ct_sub(pk, ct_sum, ct_value);
@@ -302,23 +307,25 @@ inline void append_transcript_params(
     transcript.append_u64("nB", lc_data.bases.size());
 }
 
-}  // namespace detail
+}
 
 inline AggregatedRangeProof make_aggregated_range_proof(
     const PubKey& pk,
     const SecKey& sk,
     const Cipher& ct_value,
-    uint64_t value
+    uint64_t value,
+    ScalarRule rule = ScalarRule::Prior,
+    bool keyed = false
 ) {
     if (!range_value_cipher_ok(pk, ct_value))
         throw std::runtime_error("pvac: aggregated range value rejected");
+    detail::check_index_count(8, pk.prm.B);
     AggregatedRangeProof arp;
     arp.ct_bit.resize(RANGE_BITS);
 
     std::vector<detail::BitPrepData> bit_data(RANGE_BITS);
 
-    unsigned hw = std::thread::hardware_concurrency();
-    unsigned n_threads = (hw > 1) ? std::min(hw, (unsigned)RANGE_BITS) : 1;
+    const unsigned n_threads = static_cast<unsigned>(std::min(lane_limit(), RANGE_BITS));
 
     auto worker = [&](size_t from, size_t to) {
         for (size_t i = from; i < to; ++i) {
@@ -331,23 +338,14 @@ inline AggregatedRangeProof make_aggregated_range_proof(
     if (n_threads <= 1) {
         worker(0, RANGE_BITS);
     } else {
-        std::vector<std::thread> threads;
-        size_t chunk = (RANGE_BITS + n_threads - 1) / n_threads;
-        for (unsigned t = 0; t < n_threads; ++t) {
-            size_t from = t * chunk;
-            size_t to = std::min(from + chunk, RANGE_BITS);
-            if (from < to)
-                threads.emplace_back(worker, from, to);
-        }
-        for (auto& th : threads)
-            th.join();
+        detail::range_run(n_threads, worker);
     }
 
     auto ct_lc_diff = detail::compute_lc_diff(pk, arp.ct_bit, ct_value);
     detail::BitPrepData lc_data;
     detail::prepare_lc(pk, sk, ct_lc_diff, lc_data);
 
-    bp::R1CSProver prover;
+    bp::R1CSProver prover(rule);
     for (size_t i = 0; i < RANGE_BITS; ++i) {
         detail::build_circuit(prover, bit_data[i].ct_check,
                               bit_data[i].A, bit_data[i].bases,
@@ -357,7 +355,11 @@ inline AggregatedRangeProof make_aggregated_range_proof(
                           lc_data.A, lc_data.bases,
                           &lc_data.rinv, &sk);
 
-    bp::Transcript transcript("pvac.range_proof.aggregated");
+    bp::Transcript transcript("pvac.range_proof.aggregated", rule);
+    if (keyed) {
+        const auto digest = proof_key_digest(pk);
+        transcript.append_message("public_key", digest.data(), digest.size());
+    }
     detail::append_transcript_params(transcript, bit_data, lc_data);
 
     arp.proof = prover.prove(transcript);
@@ -369,82 +371,10 @@ inline bool verify_aggregated_range(
     const Cipher& ct_value,
     const AggregatedRangeProof& arp
 ) {
-    if (!range_value_cipher_ok(pk, ct_value)) return false;
-    if (arp.ct_bit.size() != RANGE_BITS) return false;
-    for (const auto& ct_bit : arp.ct_bit)
-        if (!range_bit_cipher_ok(pk, ct_bit, ct_value.slots))
-            return false;
-
-    std::vector<detail::BitPrepData> vdata(RANGE_BITS);
-    for (size_t i = 0; i < RANGE_BITS; ++i) {
-        auto ct_b_m1 = ct_sub_const(pk, arp.ct_bit[i], (uint64_t)1);
-        uint8_t mul_seed[32];
-        for (int k = 0; k < 32; ++k)
-            mul_seed[k] = (uint8_t)((i * 37 + k * 13 + 0xA0) & 0xFF);
-        vdata[i].ct_check = ct_mul_seeded(pk, arp.ct_bit[i], ct_b_m1, mul_seed);
-        vdata[i].A = compute_layer_coeffs(pk, vdata[i].ct_check);
-        vdata[i].bases = base_layer_indices(vdata[i].ct_check);
-    }
-
-    auto ct_lc_diff = detail::compute_lc_diff(pk, arp.ct_bit, ct_value);
-    detail::BitPrepData lc_data;
-    lc_data.ct_check = ct_lc_diff;
-    lc_data.A = compute_layer_coeffs(pk, ct_lc_diff);
-    lc_data.bases = base_layer_indices(ct_lc_diff);
-
-    bp::R1CSProver dummy;
-    for (size_t i = 0; i < RANGE_BITS; ++i) {
-        detail::build_circuit(dummy, vdata[i].ct_check,
-                              vdata[i].A, vdata[i].bases,
-                              nullptr, nullptr);
-    }
-    detail::build_circuit(dummy, lc_data.ct_check,
-                          lc_data.A, lc_data.bases,
-                          nullptr, nullptr);
-
-    size_t expected_v = dummy.num_committed();
-    if (expected_v > bp::R1CS_MAX_COMMITTED) return false;
-    if (arp.proof.V.size() != expected_v) return false;
-
-    size_t v_offset = 0;
-    for (size_t i = 0; i < RANGE_BITS; ++i) {
-        auto& ct = vdata[i].ct_check;
-        auto& bases = vdata[i].bases;
-        size_t nB = bases.size();
-        size_t S = ct.slots;
-        for (size_t bi = 0; bi < nB; bi++) {
-            size_t lid = bases[bi];
-            if (ct.L[lid].PC.size() != S) return false;
-            for (size_t j = 0; j < S; j++) {
-                if (arp.proof.V[v_offset + bi * S + j] != ct.L[lid].PC[j])
-                    return false;
-            }
-        }
-        v_offset += nB * S;
-    }
-
-    {
-        size_t nB = lc_data.bases.size();
-        size_t S = ct_lc_diff.slots;
-        for (size_t bi = 0; bi < nB; bi++) {
-            size_t lid = lc_data.bases[bi];
-            if (ct_lc_diff.L[lid].PC.size() != S) return false;
-            for (size_t j = 0; j < S; j++) {
-                if (arp.proof.V[v_offset + bi * S + j] != ct_lc_diff.L[lid].PC[j])
-                    return false;
-            }
-        }
-    }
-
-    bp::ConstraintSystem cs;
-    cs.num_gates = dummy.num_gates();
-    cs.num_committed = dummy.num_committed();
-    cs.constraints = dummy.get_constraints();
-
-    bp::Transcript transcript("pvac.range_proof.aggregated");
-    detail::append_transcript_params(transcript, vdata, lc_data);
-
-    return bp::r1cs_verify(transcript, cs, arp.proof);
+    (void)pk;
+    (void)ct_value;
+    (void)arp;
+    return false;
 }
 
 }

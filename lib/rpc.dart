@@ -5,6 +5,22 @@ const String kBaseUrl = 'https://octra.network';
 const int kTimeoutSeconds = 10;
 const int kMicro = 1000000;
 
+/// Upstream webcli constants (octra-labs/webcli @ a9a6ce6, static/swap.js and
+/// static/bridge.js). The swap pool is a devnet deployment; the bridge vault
+/// locks OCT on Octra mainnet for wOCT on Ethereum mainnet.
+const String kSwapAddress = 'octBjnQBicZs6iMwcRxrdzLYAzyVTi91KEiA8RGkVjco2w6';
+const String kSwapTokenAddress =
+    'oct6J37Wx7Rb1putvfwFrFbGUStE8hGzsb33fhLgUdpTx6d';
+const String kSwapTokenSymbol = 'tUSD';
+const String kSwapFeeOu = '100000';
+const String kSwapGrantFeeOu = '1000';
+const String kBridgeVaultAddress =
+    'oct5MrNfjiXFNRDLwsodn8Zm9hDKNGAYt3eQDCQ52bSpCHq';
+const String kBridgeSignerUrl = 'https://relayer-002838819188.octra.network';
+const String kBridgeWoctAddress = '0x4647e1fE715c9e23959022C2416C71867F5a6E80';
+const String kBridgeEthContract = '0xE7eD69b852fd2a1406080B26A37e8E04e7dA4caE';
+const String kBridgeFeeOu = '1000';
+
 class RpcClient {
   final String baseUrl;
   final http.Client _client;
@@ -90,6 +106,33 @@ class RpcClient {
   // --- Specific Methods ---
 
   Future<RpcResponse> rpcCall(
+    String method,
+    List<dynamic> params, {
+    int timeoutSeconds = 30,
+  }) async {
+    // Retry transient failures with backoff, mirroring upstream webcli's
+    // rpc_retry behaviour (Nov 2026: "retry busy RPC" / "retry temporary
+    // failures when reading network identity"). Retries only cover transport
+    // failures, 429 and 5xx — a JSON-RPC error result is returned as-is.
+    const delays = [Duration(milliseconds: 400), Duration(milliseconds: 1200)];
+    // Never auto-retry a submission: a 5xx may still have reached the node,
+    // and resubmitting could duplicate the transaction.
+    final maxAttempts = method == 'octra_submit' ? 1 : delays.length + 1;
+    var last = RpcResponse(0, 'no attempt made', null);
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) await Future.delayed(delays[attempt - 1]);
+      last = await _rpcCallOnce(method, params, timeoutSeconds: timeoutSeconds);
+      final retryable = last.statusCode == 0 ||
+          last.statusCode == 429 ||
+          last.statusCode >= 500;
+      final hasRpcError =
+          last.json is Map && (last.json as Map).containsKey('error');
+      if (!retryable || hasRpcError) return last;
+    }
+    return last;
+  }
+
+  Future<RpcResponse> _rpcCallOnce(
     String method,
     List<dynamic> params, {
     int timeoutSeconds = 30,
@@ -434,6 +477,33 @@ class RpcClient {
 
     final res = await req('GET', '/staging?t=5'); // timeout 5s matches cli
     return res.json ?? {};
+  }
+
+  /// JSON-RPC call to the bridge signer/relayer (upstream webcli proxies the
+  /// same service at /api/bridge/signer). Allowed methods upstream:
+  /// bridgeStatus, bridgeHeader, bridgeMessagesByEpoch,
+  /// bridgeProofByLeafIndex, bridgeClaimCalldata.
+  Future<dynamic> bridgeSignerCall(String method, List<dynamic> params) async {
+    try {
+      final response = await _client
+          .post(
+            Uri.parse(kBridgeSignerUrl),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'jsonrpc': '2.0',
+              'method': method,
+              'params': params,
+              'id': ++_rpcId,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (response.body.trim().isEmpty) return null;
+      final body = jsonDecode(response.body);
+      if (body is Map && body.containsKey('result')) return body['result'];
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<RpcResponse> getTx(String hash) async {

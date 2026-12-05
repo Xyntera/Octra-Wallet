@@ -11,6 +11,10 @@ pluginManagement {
 
     repositories {
         google()
+        // Google's Maven Central mirror first: repo.maven.apache.org
+        // rate-limits GitHub-hosted runner IPs (HTTP 429), which failed
+        // the release-APK Gradle resolution repeatedly on 2026-12-05.
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
         mavenCentral()
         gradlePluginPortal()
     }

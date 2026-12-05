@@ -23,7 +23,8 @@ class WalletController extends ChangeNotifier {
   static const String _mainnetRpcUrl = 'https://octra.network';
   static const String _legacyMainnetRpcUrl = 'http://46.101.86.250:8080';
   static const String _mainnetExplorerUrl = 'https://octrascan.io';
-  static const String _devnetRpcUrl = 'http://165.227.225.79:8080';
+  static const String _legacyDevnetRpcUrl = 'http://165.227.225.79:8080';
+  static const String _devnetRpcUrl = 'https://devnet.octrascan.io';
   static const String _devnetExplorerUrl = 'https://devnet.octrascan.io';
 
   // Security — sync cache populated during init(); async getters for legacy callers
@@ -71,11 +72,15 @@ class WalletController extends ChangeNotifier {
     notifyListeners();
   }
 
-  // webcli retired its plain-HTTP IP default in favor of https://octra.network;
-  // rewrite the old endpoint wherever it was stored or entered.
+  // webcli retired its plain-HTTP IP defaults: mainnet moved to
+  // https://octra.network and devnet to https://devnet.octrascan.io/rpc
+  // (upstream wallet.hpp migrates http://165.227.225.79:8080 the same way);
+  // rewrite the old endpoints wherever they were stored or entered.
   static String _migrateLegacyRpcUrl(String url) {
     final trimmed = url.endsWith('/') ? url.substring(0, url.length - 1) : url;
-    return trimmed == _legacyMainnetRpcUrl ? _mainnetRpcUrl : url;
+    if (trimmed == _legacyMainnetRpcUrl) return _mainnetRpcUrl;
+    if (trimmed == _legacyDevnetRpcUrl) return _devnetRpcUrl;
+    return url;
   }
 
   Future<void> setNetworkProfile(
@@ -119,6 +124,11 @@ class WalletController extends ChangeNotifier {
     await _storage.write(
         key: 'explorer_base_url', value: explorerBaseUrlSync);
     previousClient.close();
+    // Pending claims and bridge history are stored per network profile, so
+    // reload them for the profile just selected. Nothing is discarded on a
+    // switch — the other profile's records stay stored under their own key.
+    await loadPendingClaims();
+    await loadBridgeHistory();
     notifyListeners();
   }
 
@@ -203,7 +213,10 @@ class WalletController extends ChangeNotifier {
         ? null
         : _migrateLegacyRpcUrl(rawStoredMainnetRpc);
     final storedMainnetExplorer = (await mainnetExplorerFuture)?.trim();
-    final storedDevnetRpc = (await devnetRpcFuture)?.trim();
+    final rawStoredDevnetRpc = (await devnetRpcFuture)?.trim();
+    final storedDevnetRpc = rawStoredDevnetRpc == null
+        ? null
+        : _migrateLegacyRpcUrl(rawStoredDevnetRpc);
     final storedDevnetExplorer = (await devnetExplorerFuture)?.trim();
     final rawLegacyRpcUrl = (await legacyRpcFuture)?.trim();
     final legacyRpcUrl =
@@ -530,6 +543,9 @@ class WalletController extends ChangeNotifier {
       await _saveWallets();
     }
     await _storage.write(key: 'last_selected_wallet', value: repaired.address);
+    await loadPendingClaims();
+    await loadBridgeHistory();
+    if (contacts.isEmpty) await loadContacts();
     notifyListeners();
     await refresh();
     registerCurrentPvacInBackground();
@@ -542,12 +558,13 @@ class WalletController extends ChangeNotifier {
 
   /// SAVE IMPORTED/GENERATED WALLET
   Future<void> addWallet(String address, String privateKeyBase64,
-      [String? mnemonic]) async {
+      [String? mnemonic, int accountIndex = 0]) async {
     final repairedInput = await _validatedWallet(Wallet(
       address: address,
       privateKeyBase64: privateKeyBase64,
       mnemonic: mnemonic?.isEmpty == true ? null : mnemonic,
       name: "Wallet ${wallets.length + 1}",
+      accountIndex: accountIndex,
     ));
     address = repairedInput.address;
     privateKeyBase64 = repairedInput.privateKeyBase64;
@@ -582,7 +599,8 @@ class WalletController extends ChangeNotifier {
           privateKeyBase64: privateKeyBase64,
           mnemonic: mnemonic,
           name: name,
-          color: color);
+          color: color,
+          accountIndex: accountIndex);
       wallets.add(newWallet);
       _refreshSerial++;
       currentWallet = newWallet;
@@ -605,6 +623,7 @@ class WalletController extends ChangeNotifier {
       mnemonic: old.mnemonic,
       name: name ?? old.name,
       color: color ?? old.color,
+      accountIndex: old.accountIndex,
     );
 
     if (currentWallet?.address == address) {
@@ -666,6 +685,7 @@ class WalletController extends ChangeNotifier {
       mnemonic: wallet.mnemonic,
       name: wallet.name,
       color: wallet.color,
+      accountIndex: wallet.accountIndex,
     );
   }
 
@@ -1309,6 +1329,350 @@ class WalletController extends ChangeNotifier {
     return res;
   }
 
+  /// Generic signed contract call, same wire format as [transferToken]:
+  /// op_type "call", the method name in encrypted_data and JSON params in
+  /// message. [amountRaw] is the OCT value attached to the call, in ou.
+  Future<RpcResponse> callContract({
+    required String address,
+    required String method,
+    required List<dynamic> params,
+    String amountRaw = '0',
+    String? feeOu,
+  }) async {
+    final wallet = currentWallet;
+    if (wallet == null) return RpcResponse(0, "No wallet", null);
+    final txNonce = await _nextNonce(wallet);
+    final payload = <String, dynamic>{
+      "from": wallet.address,
+      "to_": address,
+      "amount": amountRaw,
+      "nonce": txNonce,
+      "ou": feeOu ?? await recommendedFeeRaw('call'),
+      "timestamp": (DateTime.now().millisecondsSinceEpoch / 1000).toDouble(),
+      "op_type": "call",
+      "encrypted_data": method,
+      "message": jsonEncode(params),
+    };
+    final signed = await _signTxPayload(wallet, payload);
+    return rpc.sendTransaction(signed);
+  }
+
+  String? txHashOf(RpcResponse res) {
+    final result = rpc.rpcResult(res);
+    if (result is Map) {
+      final hash = result['tx_hash'] ?? result['hash'];
+      if (hash != null && hash.toString().isNotEmpty) return hash.toString();
+    }
+    return null;
+  }
+
+  // --- Swap (upstream webcli static/swap.js; devnet OCT <-> tUSD AMM) ---
+
+  String swapReserveOctRaw = '0';
+  String swapReserveTokenRaw = '0';
+  String swapTokenBalanceRaw = '0';
+  bool isSwapLoading = false;
+
+  Future<void> loadSwapData() async {
+    final wallet = currentWallet;
+    if (wallet == null) return;
+    isSwapLoading = true;
+    notifyListeners();
+    try {
+      final reserves = await rpc.contractCallViewRpc(
+          kSwapAddress, 'get_reserves', const [], wallet.address);
+      final reservesText = reserves?.toString() ?? '';
+      final parts = reservesText.split(':');
+      if (parts.length == 2) {
+        swapReserveOctRaw = parts[0].trim();
+        swapReserveTokenRaw = parts[1].trim();
+      }
+      final balance = await rpc.contractCallViewRpc(
+          kSwapTokenAddress, 'balance_of', [wallet.address], wallet.address);
+      if (balance != null) swapTokenBalanceRaw = balance.toString();
+    } catch (e) {
+      debugPrint('Swap load error: $e');
+    }
+    isSwapLoading = false;
+    notifyListeners();
+  }
+
+  /// Estimated swap output from the constant-product pool, in raw units.
+  BigInt swapQuoteRaw(BigInt inputRaw, bool octToToken) {
+    final reserveIn = BigInt.tryParse(
+            octToToken ? swapReserveOctRaw : swapReserveTokenRaw) ??
+        BigInt.zero;
+    final reserveOut = BigInt.tryParse(
+            octToToken ? swapReserveTokenRaw : swapReserveOctRaw) ??
+        BigInt.zero;
+    if (inputRaw <= BigInt.zero || reserveIn <= BigInt.zero || reserveOut <= BigInt.zero) {
+      return BigInt.zero;
+    }
+    return (inputRaw * reserveOut) ~/ (reserveIn + inputRaw);
+  }
+
+  Future<RpcResponse> swapOctToToken(String humanAmount) async {
+    final raw = _parseUnits(humanAmount, 6);
+    if (raw == null || (int.tryParse(raw) ?? 0) <= 0) {
+      return RpcResponse(0, "Invalid swap amount", null);
+    }
+    final res = await callContract(
+      address: kSwapAddress,
+      method: 'swap_oct_to_token',
+      params: const [],
+      amountRaw: raw,
+      feeOu: kSwapFeeOu,
+    );
+    await loadSwapData();
+    await refresh();
+    return res;
+  }
+
+  Future<RpcResponse> swapTokenToOct(String humanAmount) async {
+    final raw = _parseUnits(humanAmount, 6);
+    final rawInt = raw == null ? null : int.tryParse(raw);
+    if (rawInt == null || rawInt <= 0) {
+      return RpcResponse(0, "Invalid swap amount", null);
+    }
+    // Upstream flow: grant the pool access to the token, then swap.
+    final grant = await callContract(
+      address: kSwapTokenAddress,
+      method: 'grant',
+      params: [kSwapAddress, rawInt],
+      feeOu: kSwapGrantFeeOu,
+    );
+    if (rpc.rpcError(grant) != null) return grant;
+    final res = await callContract(
+      address: kSwapAddress,
+      method: 'swap_token_to_oct',
+      params: [rawInt],
+      feeOu: kSwapFeeOu,
+    );
+    await loadSwapData();
+    await refresh();
+    return res;
+  }
+
+  // --- Bridge (upstream webcli static/bridge.js; OCT -> wOCT on Ethereum) ---
+
+  List<Map<String, dynamic>> bridgeHistory = [];
+  Map<String, dynamic>? bridgeStatusData;
+
+  String _bridgeKey(Wallet wallet) =>
+      'bridge_history_${wallet.address}_$networkProfileSync';
+
+  Future<void> loadBridgeHistory() async {
+    final wallet = currentWallet;
+    if (wallet == null) return;
+    try {
+      final raw = await _storage.read(key: _bridgeKey(wallet));
+      if (raw != null && raw.isNotEmpty) {
+        final list = jsonDecode(raw) as List<dynamic>;
+        bridgeHistory = list
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      } else {
+        bridgeHistory = [];
+      }
+    } catch (e) {
+      debugPrint('Bridge history load error: $e');
+      bridgeHistory = [];
+    }
+    notifyListeners();
+  }
+
+  Future<void> _saveBridgeHistory() async {
+    final wallet = currentWallet;
+    if (wallet == null) return;
+    await _storage.write(
+        key: _bridgeKey(wallet), value: jsonEncode(bridgeHistory));
+  }
+
+  Future<void> refreshBridgeStatus() async {
+    final status = await rpc.bridgeSignerCall('bridgeStatus', const []);
+    if (status is Map) {
+      bridgeStatusData = Map<String, dynamic>.from(status);
+      notifyListeners();
+    }
+  }
+
+  Future<RpcResponse> bridgeLockToEth(
+      String ethRecipient, String humanAmount) async {
+    final recipient = ethRecipient.trim();
+    if (!RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(recipient)) {
+      return RpcResponse(0, "Invalid Ethereum address", null);
+    }
+    final raw = _parseUnits(humanAmount, 6);
+    if (raw == null || (int.tryParse(raw) ?? 0) <= 0) {
+      return RpcResponse(0, "Invalid bridge amount", null);
+    }
+    final res = await callContract(
+      address: kBridgeVaultAddress,
+      method: 'lock_to_eth',
+      params: [recipient],
+      amountRaw: raw,
+      feeOu: kBridgeFeeOu,
+    );
+    if (rpc.rpcError(res) == null) {
+      await loadBridgeHistory();
+      bridgeHistory.insert(0, {
+        'tx_hash': txHashOf(res) ?? '',
+        'amount_raw': raw,
+        'recipient': recipient,
+        'status': 'locked',
+        'epoch': null,
+        'created_at': DateTime.now().toIso8601String(),
+      });
+      await _saveBridgeHistory();
+      notifyListeners();
+    }
+    return res;
+  }
+
+  /// Re-check one bridge entry: resolve its epoch from the Octra tx, then ask
+  /// the signer for the bridge header. When the header carries messages the
+  /// wOCT is claimable on Ethereum (claim itself happens in an EVM wallet).
+  Future<void> refreshBridgeEntry(Map<String, dynamic> entry) async {
+    try {
+      if (entry['epoch'] == null) {
+        final hash = entry['tx_hash']?.toString() ?? '';
+        if (hash.isEmpty) return;
+        final txRes = await rpc.getTx(hash);
+        final result = rpc.rpcResult(txRes);
+        dynamic epoch;
+        if (result is Map) {
+          epoch = result['epoch'] ??
+              (result['tx'] is Map ? result['tx']['epoch'] : null) ??
+              (result['transaction'] is Map
+                  ? result['transaction']['epoch']
+                  : null);
+        }
+        if (epoch == null) {
+          entry['last_error'] = 'tx not finalized yet';
+          notifyListeners();
+          return;
+        }
+        entry['epoch'] = epoch;
+      }
+      final header =
+          await rpc.bridgeSignerCall('bridgeHeader', [entry['epoch']]);
+      if (header is Map) {
+        final count = int.tryParse(header['message_count']?.toString() ?? '0') ?? 0;
+        if (count > 0) entry['status'] = 'claimable';
+        entry['last_error'] = null;
+      } else {
+        entry['last_error'] = 'signer unreachable';
+      }
+      entry['last_checked'] = DateTime.now().toIso8601String();
+      await _saveBridgeHistory();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Bridge refresh error: $e');
+    }
+  }
+
+  // --- HD derived accounts (upstream /api/wallet/derive) ---
+
+  /// Derive the next account from the current wallet's seed phrase and add
+  /// it as a separate wallet entry. Returns the new wallet, or null when the
+  /// current wallet has no seed phrase (imported by private key).
+  Future<Wallet?> deriveNextAccount() async {
+    final wallet = currentWallet;
+    final mnemonic = wallet?.mnemonic;
+    if (wallet == null || mnemonic == null || mnemonic.isEmpty) return null;
+    var nextIndex = 0;
+    for (final w in wallets) {
+      if (w.mnemonic == mnemonic && w.accountIndex >= nextIndex) {
+        nextIndex = w.accountIndex + 1;
+      }
+    }
+    final data = await compute(_deriveAccountWorker, {
+      'mnemonic': mnemonic,
+      'account': nextIndex,
+    });
+    await addWallet(
+        data['address']!, data['privateKeyBase64']!, mnemonic, nextIndex);
+    final created =
+        wallets.where((w) => w.address == data['address']).toList();
+    if (created.isEmpty) return null;
+    await updateWallet(created.first.address,
+        name: 'Account ${nextIndex + 1}');
+    return wallets.firstWhere((w) => w.address == data['address']);
+  }
+
+  // --- Address book ---
+
+  List<Map<String, String>> contacts = [];
+
+  Future<void> loadContacts() async {
+    try {
+      final raw = await _storage.read(key: 'address_book_v1');
+      if (raw != null && raw.isNotEmpty) {
+        final list = jsonDecode(raw) as List<dynamic>;
+        contacts = list
+            .whereType<Map>()
+            .map((e) => e.map((k, v) => MapEntry(k.toString(), v.toString())))
+            .toList();
+      }
+    } catch (e) {
+      debugPrint('Contacts load error: $e');
+    }
+    notifyListeners();
+  }
+
+  Future<void> addContact(String name, String address) async {
+    final cleanAddress = address.trim();
+    if (name.trim().isEmpty || cleanAddress.isEmpty) return;
+    contacts.removeWhere((c) => c['address'] == cleanAddress);
+    contacts.add({'name': name.trim(), 'address': cleanAddress});
+    await _storage.write(key: 'address_book_v1', value: jsonEncode(contacts));
+    notifyListeners();
+  }
+
+  Future<void> removeContact(String address) async {
+    contacts.removeWhere((c) => c['address'] == address);
+    await _storage.write(key: 'address_book_v1', value: jsonEncode(contacts));
+    notifyListeners();
+  }
+
+  // --- Pending stealth claims (persisted per wallet + network) ---
+
+  List<Map<String, dynamic>> pendingClaims = [];
+
+  String _pendingClaimsKey(Wallet wallet) =>
+      'pending_claims_${wallet.address}_$networkProfileSync';
+
+  Future<void> loadPendingClaims() async {
+    final wallet = currentWallet;
+    if (wallet == null) return;
+    try {
+      final raw = await _storage.read(key: _pendingClaimsKey(wallet));
+      if (raw != null && raw.isNotEmpty) {
+        final list = jsonDecode(raw) as List<dynamic>;
+        pendingClaims = list
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      } else {
+        pendingClaims = [];
+      }
+    } catch (e) {
+      debugPrint('Pending claims load error: $e');
+      pendingClaims = [];
+    }
+    notifyListeners();
+  }
+
+  Future<void> _savePendingClaims() async {
+    final wallet = currentWallet;
+    if (wallet == null) return;
+    await _storage.write(
+        key: _pendingClaimsKey(wallet), value: jsonEncode(pendingClaims));
+  }
+
+  bool get hasPendingClaims => pendingClaims.isNotEmpty;
+
   /// ENCRYPT BALANCE
   Future<RpcResponse> encryptMoney(double amount) async {
     if (currentWallet == null) return RpcResponse(0, "No wallet", null);
@@ -1497,10 +1861,17 @@ class WalletController extends ChangeNotifier {
     );
     final claims = result['claims'];
     if (claims is! List) return const [];
-    return claims
+    final parsed = claims
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
         .toList();
+    // Persist unclaimed outputs per wallet + network, mirroring upstream's
+    // pending-claim protection: switching networks or wallets must never
+    // lose a claim that was already scanned.
+    pendingClaims = parsed;
+    await _savePendingClaims();
+    notifyListeners();
+    return parsed;
   }
 
   Future<RpcResponse> claimStealthTransfer(Map<String, dynamic> claim) async {
@@ -1544,6 +1915,12 @@ class WalletController extends ChangeNotifier {
       ou: await recommendedFeeRaw('claim'),
     );
     final res = await rpc.sendTransaction(tx);
+    if (rpc.rpcError(res) == null) {
+      pendingClaims.removeWhere(
+          (item) => item['id']?.toString() == claim['id']?.toString());
+      await _savePendingClaims();
+      notifyListeners();
+    }
     await refresh();
     return res;
   }
@@ -2010,6 +2387,28 @@ Future<Map<String, String>?> _processInputWorker(String input) async {
   } catch (_) {
     return null;
   }
+}
+
+Future<Map<String, String>> _deriveAccountWorker(
+    Map<String, dynamic> args) async {
+  final mnemonic = args['mnemonic'] as String;
+  final account = (args['account'] as num).toInt();
+  final seed = bip39.mnemonicToSeed(mnemonic);
+  final privateKeyBytes = await crypto_utils.deriveForNetwork(
+    Uint8List.fromList(seed),
+    account: account,
+  );
+
+  final algorithm = Ed25519();
+  final keyPair = await algorithm.newKeyPairFromSeed(privateKeyBytes);
+  final pubKey = await keyPair.extractPublicKey();
+  final addr = await octraAddressFromPubKey(Uint8List.fromList(pubKey.bytes));
+
+  return {
+    'mnemonic': mnemonic,
+    'address': addr,
+    'privateKeyBase64': base64Encode(privateKeyBytes),
+  };
 }
 
 Future<Map<String, String>> _generateWalletWorker(dynamic _) async {

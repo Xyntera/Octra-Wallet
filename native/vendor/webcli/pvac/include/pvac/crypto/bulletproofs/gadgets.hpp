@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2023-2026 Octra Labs <dev@octra.org>
+
 #pragma once
 
 #include <cstdint>
@@ -19,6 +22,10 @@ inline Scalar sc_pow2_64() {
 
 inline Scalar sc_mersenne_p() {
     return Scalar{{UINT64_MAX, 0x7FFFFFFFFFFFFFFFULL, 0, 0}};
+}
+
+inline Scalar sc_mersenne_p_inv(const ScalarOps& ops = ScalarOps()) {
+    return ops.inv(sc_mersenne_p());
 }
 
 inline void range_check(
@@ -54,11 +61,31 @@ inline void range_check(
         prover.constrain(sum_lc);
 
         reconstruction += LinearCombination(left, power_of_2);
-        power_of_2 = sc_mul(power_of_2, two);
+        power_of_2 = prover.ops.mul(power_of_2, two);
     }
 
     reconstruction -= LinearCombination(v_var);
     prover.constrain(reconstruction);
+}
+
+inline void reject_mersenne_modulus_alias(
+    R1CSProver& prover,
+    const Variable& v_var,
+    const Scalar& v_val
+) {
+    const Scalar one = sc_from_u64(1);
+    const Scalar delta = sc_sub(sc_mersenne_p(), v_val);
+    const Scalar inverse = prover.ops.inv(delta);
+    auto [delta_var, inverse_var, product_var] = prover.allocate(delta, inverse);
+
+    LinearCombination delta_lc(delta_var);
+    delta_lc += LinearCombination(v_var);
+    delta_lc -= LinearCombination(Variable::one(), sc_mersenne_p());
+    prover.constrain(delta_lc);
+
+    LinearCombination product_lc(product_var);
+    product_lc -= LinearCombination(Variable::one(), one);
+    prover.constrain(product_lc);
 }
 
 struct FpMulResult {
@@ -69,7 +96,8 @@ struct FpMulResult {
 inline FpMulResult fp_mul_gadget(
     R1CSProver& prover,
     const Variable& a_var, const Scalar& a_val,
-    const Variable& b_var, const Scalar& b_val
+    const Variable& b_var, const Scalar& b_val,
+    bool canonical = false
 ) {
     Scalar one_sc = sc_from_u64(1);
 
@@ -88,6 +116,8 @@ inline FpMulResult fp_mul_gadget(
 
     range_check(prover, a0_var, a0_val, 64);
     range_check(prover, a1_var, a1_val, 63);
+    if (canonical)
+        reject_mersenne_modulus_alias(prover, a_var, a_val);
 
     Scalar b0_val = sc_from_u64(b_val.v[0]);
     Scalar b1_val = sc_from_u64(b_val.v[1]);
@@ -104,28 +134,30 @@ inline FpMulResult fp_mul_gadget(
 
     range_check(prover, b0_var, b0_val, 64);
     range_check(prover, b1_var, b1_val, 63);
+    if (canonical)
+        reject_mersenne_modulus_alias(prover, b_var, b_val);
 
     auto [p00_l, p00_r, p00_out] = prover.multiply(
         LinearCombination(a0_var), LinearCombination(b0_var));
-    Scalar p00_val = sc_mul(a0_val, b0_val);
+    Scalar p00_val = prover.ops.mul(a0_val, b0_val);
 
     auto [p01_l, p01_r, p01_out] = prover.multiply(
         LinearCombination(a0_var), LinearCombination(b1_var));
-    Scalar p01_val = sc_mul(a0_val, b1_val);
+    Scalar p01_val = prover.ops.mul(a0_val, b1_val);
 
     auto [p10_l, p10_r, p10_out] = prover.multiply(
         LinearCombination(a1_var), LinearCombination(b0_var));
-    Scalar p10_val = sc_mul(a1_val, b0_val);
+    Scalar p10_val = prover.ops.mul(a1_val, b0_val);
 
     auto [p11_l, p11_r, p11_out] = prover.multiply(
         LinearCombination(a1_var), LinearCombination(b1_var));
-    Scalar p11_val = sc_mul(a1_val, b1_val);
+    Scalar p11_val = prover.ops.mul(a1_val, b1_val);
 
     Scalar pow2_64 = sc_pow2_64();
     Scalar two = sc_from_u64(2);
     Scalar T_red_val = sc_add(
-        sc_add(p00_val, sc_mul(pow2_64, sc_add(p01_val, p10_val))),
-        sc_mul(two, p11_val)
+        sc_add(p00_val, prover.ops.mul(pow2_64, sc_add(p01_val, p10_val))),
+        prover.ops.mul(two, p11_val)
     );
 
     Fp a_fp = {a_val.v[0], a_val.v[1]};
@@ -135,7 +167,7 @@ inline FpMulResult fp_mul_gadget(
 
     Scalar p_sc = sc_mersenne_p();
     Scalar T_minus_c = sc_sub(T_red_val, c_val);
-    Scalar q_val = sc_mul(T_minus_c, sc_inv(p_sc));
+    Scalar q_val = prover.ops.mul(T_minus_c, prover.ops.inv(p_sc));
 
     auto [c_var, c_r, c_o] = prover.allocate(c_val, one_sc);
     auto [q_var, q_r, q_o] = prover.allocate(q_val, one_sc);
@@ -156,9 +188,32 @@ inline FpMulResult fp_mul_gadget(
     }
 
     range_check(prover, c_var, c_val, 127);
+    if (canonical)
+        reject_mersenne_modulus_alias(prover, c_var, c_val);
     range_check(prover, q_var, q_val, 66);
 
     return {c_var, c_val};
+}
+
+inline FpMulResult fp_cube_gadget(
+    R1CSProver& prover,
+    const Variable& x_var,
+    const Scalar& x_val,
+    bool canonical = false
+) {
+    auto x2 = fp_mul_gadget(prover, x_var, x_val, x_var, x_val, canonical);
+    return fp_mul_gadget(prover, x2.var, x2.val, x_var, x_val, canonical);
+}
+
+inline FpMulResult fp_fifth_gadget(
+    R1CSProver& prover,
+    const Variable& x_var,
+    const Scalar& x_val,
+    bool canonical
+) {
+    auto x2 = fp_mul_gadget(prover, x_var, x_val, x_var, x_val, canonical);
+    auto x4 = fp_mul_gadget(prover, x2.var, x2.val, x2.var, x2.val, canonical);
+    return fp_mul_gadget(prover, x4.var, x4.val, x_var, x_val, canonical);
 }
 
 struct FpLimbs {
@@ -169,7 +224,8 @@ struct FpLimbs {
 inline FpLimbs fp127_decompose(
     R1CSProver& prover,
     const Variable& x_var,
-    const Scalar& x_val
+    const Scalar& x_val,
+    bool canonical = false
 ) {
     Scalar x0_val = sc_from_u64(x_val.v[0]);
     Scalar x1_val = sc_from_u64(x_val.v[1]);
@@ -187,6 +243,8 @@ inline FpLimbs fp127_decompose(
 
     range_check(prover, x0_var, x0_val, 64);
     range_check(prover, x1_var, x1_val, 63);
+    if (canonical)
+        reject_mersenne_modulus_alias(prover, x_var, x_val);
 
     return {x0_var, x1_var, x0_val, x1_val};
 }
@@ -200,7 +258,8 @@ struct BoundPcResult {
 inline BoundPcResult bind_pc_value(
     R1CSProver& prover,
     const Variable& v_signed,
-    const Fp& x_fp
+    const Fp& x_fp,
+    bool canonical = false
 ) {
     Scalar x_val = Scalar{{x_fp.lo, x_fp.hi, 0, 0}};
     bool is_high = (x_fp.hi & (1ULL << 62)) != 0;
@@ -225,7 +284,7 @@ inline BoundPcResult bind_pc_value(
         prover.constrain(lc);
     }
 
-    auto limbs = fp127_decompose(prover, x_var, x_val);
+    auto limbs = fp127_decompose(prover, x_var, x_val, canonical);
 
     return {x_var, x_val, limbs};
 }
@@ -237,7 +296,8 @@ struct FpFoldedTerm {
 
 inline FpFoldedTerm fp_mul_const_var_folded(
     const Fp& A_const,
-    const FpLimbs& x_limbs
+    const FpLimbs& x_limbs,
+    const ScalarOps& ops = ScalarOps()
 ) {
 
     Scalar A0 = sc_from_u64(A_const.lo);
@@ -249,17 +309,17 @@ inline FpFoldedTerm fp_mul_const_var_folded(
 
     lc += LinearCombination(x_limbs.x0_var, A0);
 
-    lc += LinearCombination(x_limbs.x1_var, sc_mul(pow2_64, A0));
+    lc += LinearCombination(x_limbs.x1_var, ops.mul(pow2_64, A0));
 
-    lc += LinearCombination(x_limbs.x0_var, sc_mul(pow2_64, A1));
+    lc += LinearCombination(x_limbs.x0_var, ops.mul(pow2_64, A1));
 
-    lc += LinearCombination(x_limbs.x1_var, sc_mul(two, A1));
+    lc += LinearCombination(x_limbs.x1_var, ops.mul(two, A1));
 
     Scalar x0 = x_limbs.x0_val;
     Scalar x1 = x_limbs.x1_val;
     Scalar T_val = sc_add(
-        sc_add(sc_mul(A0, x0), sc_mul(sc_mul(pow2_64, A0), x1)),
-        sc_add(sc_mul(sc_mul(pow2_64, A1), x0), sc_mul(sc_mul(two, A1), x1))
+        sc_add(ops.mul(A0, x0), ops.mul(ops.mul(pow2_64, A0), x1)),
+        sc_add(ops.mul(ops.mul(pow2_64, A1), x0), ops.mul(ops.mul(two, A1), x1))
     );
 
     return {lc, T_val};

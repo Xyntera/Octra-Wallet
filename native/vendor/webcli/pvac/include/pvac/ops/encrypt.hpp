@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2023-2026 Octra Labs <dev@octra.org>
+
 #pragma once
 
 #include <cstdint>
@@ -10,14 +13,19 @@
 #include <algorithm>
 #include <functional>
 #include <cstring>
+#include <limits>
+#include <stdexcept>
 #include <type_traits>
 
 #include "../core/types.hpp"
 #include "../core/hash.hpp"
 #include "../crypto/lpn.hpp"
+#include "../crypto/lpn_v2.hpp"
 #include "../crypto/matrix.hpp"
+#include "../crypto/circuit_prf_profile.hpp"
 #include "../core/ct_safe.hpp"
 #include "../core/seedable_rng.hpp"
+#include "../crypto/bulletproofs/prover_commit.hpp"
 
 namespace pvac {
 
@@ -163,6 +171,8 @@ struct Op {
     }
 
     static std::vector<Fp> mul(const std::vector<Fp>& a, const std::vector<Fp>& b) {
+        if (a.size() != b.size())
+            throw std::runtime_error("pvac: field mul: vector size mismatch");
         std::vector<Fp> r(a.size());
         for (size_t i = 0; i < a.size(); ++i) r[i] = fp_mul(a[i], b[i]);
         return r;
@@ -223,29 +233,41 @@ namespace idx {
 class Selector {
     int B_;
     mutable std::vector<uint8_t> taken_;
+    mutable int used_ = 0;
 
 public:
-    explicit Selector(int B) : B_(B), taken_(B, 0) {}
+    explicit Selector(int B) : B_(B), taken_(B > 0 ? B : 0, 0) {
+        if (B_ <= 0)
+            throw std::runtime_error("pvac: selector basis rejected");
+    }
 
     int fresh() const {
+        if (used_ >= B_)
+            throw std::runtime_error("pvac: selector exhausted");
         int x;
         do {
             x = static_cast<int>(csprng_u64() % static_cast<uint64_t>(B_));
         } while (taken_[x]);
         taken_[x] = 1;
+        ++used_;
         return x;
     }
 
     int fresh(SeedableRng& rng) const {
+        if (used_ >= B_)
+            throw std::runtime_error("pvac: selector exhausted");
         int x;
         do {
             x = static_cast<int>(rng.bounded(static_cast<uint64_t>(B_)));
         } while (taken_[x]);
         taken_[x] = 1;
+        ++used_;
         return x;
     }
 
     int avoid(int a) const {
+        if (B_ <= 1)
+            throw std::runtime_error("pvac: selector avoid domain rejected");
         int x;
         do {
             x = static_cast<int>(csprng_u64() % static_cast<uint64_t>(B_));
@@ -254,6 +276,8 @@ public:
     }
 
     int avoid(int a, SeedableRng& rng) const {
+        if (B_ <= 1)
+            throw std::runtime_error("pvac: selector avoid domain rejected");
         int x;
         do {
             x = static_cast<int>(rng.bounded(static_cast<uint64_t>(B_)));
@@ -262,6 +286,8 @@ public:
     }
 
     int avoid(int a, int b) const {
+        if (B_ <= 2 && a != b)
+            throw std::runtime_error("pvac: selector avoid pair domain rejected");
         int x;
         do {
             x = static_cast<int>(csprng_u64() % static_cast<uint64_t>(B_));
@@ -270,6 +296,8 @@ public:
     }
 
     int avoid(int a, int b, SeedableRng& rng) const {
+        if (B_ <= 2 && a != b)
+            throw std::runtime_error("pvac: selector avoid pair domain rejected");
         int x;
         do {
             x = static_cast<int>(rng.bounded(static_cast<uint64_t>(B_)));
@@ -308,7 +336,7 @@ struct Gen {
         s.nonce.hi ^= dd << 32;
         s.ztag ^= dd << 48;
 
-        return prf_R_noise(pk, sk, s);
+        return lpn_v2::noise(pk, sk, s);
     }
 
     Fp operator()(uint32_t i, uint8_t d) const {
@@ -568,37 +596,35 @@ inline alg::Carrier<Edge> merge(alg::Carrier<Edge> edges, const PubKey& pk) {
     if (edges.nil()) return {};
 
     const int B = pk.prm.B;
+    if (B <= 0)
+        throw std::runtime_error("pvac: merge basis rejected");
     size_t S = edges[0].w.size();
+    if (S == 0)
+        throw std::runtime_error("pvac: merge slot shape rejected");
 
     uint32_t maxL = 0;
     for (const auto& e : edges) {
+        if (static_cast<size_t>(e.idx) >= static_cast<size_t>(B))
+            throw std::runtime_error("pvac: merge edge index rejected");
+        if (e.ch != SGN_P && e.ch != SGN_M)
+            throw std::runtime_error("pvac: merge edge sign rejected");
+        if (e.w.size() != S)
+            throw std::runtime_error("pvac: merge edge width rejected");
+        if (e.s.nbits != static_cast<uint64_t>(pk.prm.m_bits))
+            throw std::runtime_error("pvac: merge edge sigma rejected");
         if (e.layer_id > maxL) maxL = e.layer_id;
     }
     const size_t L = static_cast<size_t>(maxL) + 1;
+    if (L > std::numeric_limits<size_t>::max() / static_cast<size_t>(B))
+        throw std::runtime_error("pvac: merge edge domain rejected");
 
-    struct Slot {
-        bool active = false;
-        std::vector<Fp> w;
-        BitVec s;
+    const auto position = [](const Edge& edge) {
+        return std::make_tuple(edge.layer_id, edge.idx, edge.ch == SGN_M);
     };
-
-    std::vector<Slot> acc_p(L * B);
-    std::vector<Slot> acc_m(L * B);
-
-    for (auto& e : edges) {
-        size_t idx = static_cast<size_t>(e.layer_id) * B + e.idx;
-        auto& acc = (e.ch == SGN_P) ? acc_p : acc_m;
-
-        if (!acc[idx].active) {
-            acc[idx].active = true;
-            acc[idx].w = std::move(e.w);
-            acc[idx].s = std::move(e.s);
-        } else {
-            for (size_t j = 0; j < S; ++j)
-                acc[idx].w[j] = fp_add(acc[idx].w[j], e.w[j]);
-            acc[idx].s.xor_with(e.s);
-        }
-    }
+    std::stable_sort(edges.data.begin(), edges.data.end(),
+        [&](const Edge& left, const Edge& right) {
+            return position(left) < position(right);
+        });
 
     auto nz = [](const std::vector<Fp>& w, const BitVec& s) {
         for (const auto& x : w)
@@ -609,29 +635,17 @@ inline alg::Carrier<Edge> merge(alg::Carrier<Edge> edges, const PubKey& pk) {
     std::vector<Edge> out;
     out.reserve(edges.len());
 
-    for (size_t lid = 0; lid < L; ++lid) {
-        for (int k = 0; k < B; ++k) {
-            size_t idx = lid * B + k;
-
-            if (acc_p[idx].active && nz(acc_p[idx].w, acc_p[idx].s)) {
-                out.push_back({
-                    static_cast<uint32_t>(lid),
-                    static_cast<uint16_t>(k),
-                    SGN_P,
-                    std::move(acc_p[idx].w),
-                    std::move(acc_p[idx].s)
-                });
-            }
-            if (acc_m[idx].active && nz(acc_m[idx].w, acc_m[idx].s)) {
-                out.push_back({
-                    static_cast<uint32_t>(lid),
-                    static_cast<uint16_t>(k),
-                    SGN_M,
-                    std::move(acc_m[idx].w),
-                    std::move(acc_m[idx].s)
-                });
-            }
+    for (size_t first = 0; first < edges.len();) {
+        auto& sum = edges[first];
+        size_t next = first + 1;
+        while (next < edges.len() && position(sum) == position(edges[next])) {
+            for (size_t j = 0; j < S; ++j)
+                sum.w[j] = fp_add(sum.w[j], edges[next].w[j]);
+            sum.s.xor_with(edges[next].s);
+            ++next;
         }
+        if (nz(sum.w, sum.s)) out.push_back(std::move(sum));
+        first = next;
     }
 
     return alg::Carrier<Edge>{ std::move(out) };
@@ -670,6 +684,62 @@ inline std::vector<Fp> prf_R_slots(const PubKey& pk, const SecKey& sk, const RSe
     return R;
 }
 
+inline Fp circuit_prf_challenge(const PubKey& pk, const RSeed& seed, size_t j) {
+    const char* domain = circuit_prf_challenge_domain(pk.circuit_prf_profile);
+    Sha256 h;
+    h.init();
+    h.update(domain, std::strlen(domain));
+    sha256_acc_u64(h, pk.canon_tag);
+    h.update(pk.H_digest.data(), pk.H_digest.size());
+    sha256_acc_u64(h, seed.ztag);
+    sha256_acc_u64(h, seed.nonce.lo);
+    sha256_acc_u64(h, seed.nonce.hi);
+    sha256_acc_u64(h, static_cast<uint64_t>(j));
+    uint8_t out[32];
+    h.finish(out);
+    return fp_from_hash32_nonzero(out);
+}
+
+inline Fp circuit_prf_round_constant(CircuitPrfProfile profile, size_t round) {
+    const char* domain = circuit_prf_round_domain(profile);
+    Sha256 h;
+    h.init();
+    h.update(domain, std::strlen(domain));
+    sha256_acc_u64(h, static_cast<uint64_t>(round));
+    uint8_t out[32];
+    h.finish(out);
+    return fp_from_hash32_nonzero(out);
+}
+
+inline Fp circuit_prf_R(const PubKey& pk, const SecKey& sk, const RSeed& seed, size_t j) {
+    const CircuitPrfProfile profile = pk.circuit_prf_profile;
+    const Fp& key = circuit_prf_key_for_profile(sk, profile);
+    Fp state = circuit_prf_challenge(pk, seed, j);
+    for (size_t round = 0; round < circuit_prf_rounds(profile); ++round) {
+        Fp t = fp_add(fp_add(state, key), circuit_prf_round_constant(profile, round));
+        state = circuit_prf_power(profile, t);
+    }
+    Fp out = fp_add(fp_add(state, key), fp_from_u64(1));
+    if (profile == CircuitPrfProfile::MIMC_X3_V6)
+        return ct::fp_is_nonzero(out) ? out : fp_from_u64(1);
+    return out;
+}
+
+inline std::vector<Fp> circuit_prf_R_slots(const PubKey& pk, const SecKey& sk, const RSeed& seed, size_t slots) {
+    std::vector<Fp> R(slots);
+    for (size_t j = 0; j < slots; ++j)
+        R[j] = circuit_prf_R(pk, sk, seed, j);
+    return R;
+}
+
+inline bool circuit_prf_slots_nonzero(const std::vector<Fp>& slots) {
+    for (const auto& value : slots) {
+        if (!ct::fp_is_nonzero(value))
+            return false;
+    }
+    return true;
+}
+
 inline Scalar derive_rho_prod(const SecKey& sk, const Layer& L, size_t j) {
     Sha256 h;
     h.init();
@@ -683,6 +753,19 @@ inline Scalar derive_rho_prod(const SecKey& sk, const Layer& L, size_t j) {
     return sc_reduce256(rho_bytes);
 }
 
+inline Scalar derive_r_alpha(const SecKey& sk, const Layer& L, size_t j) {
+    Sha256 h;
+    h.init();
+    h.update(Dom::PRF_R_ALPHA, std::strlen(Dom::PRF_R_ALPHA));
+    for (int k = 0; k < 4; k++) sha256_acc_u64(h, sk.prf_k[k]);
+    sha256_acc_u64(h, L.seed.nonce.lo);
+    sha256_acc_u64(h, L.seed.nonce.hi);
+    sha256_acc_u64(h, static_cast<uint64_t>(j));
+    uint8_t alpha_bytes[32];
+    h.finish(alpha_bytes);
+    return sc_reduce256(alpha_bytes);
+}
+
 inline void compute_prod_layer_PC(Layer& L, const SecKey& sk,
                                    const std::vector<Fp>& R_pa, const std::vector<Fp>& R_pb,
                                    size_t S) {
@@ -691,15 +774,18 @@ inline void compute_prod_layer_PC(Layer& L, const SecKey& sk,
         Fp R_inv_j = fp_inv(fp_mul(R_pa[j], R_pb[j]));
         Scalar sc_rinv = sc_from_fp_signed(R_inv_j);
         Scalar rho_j = derive_rho_prod(sk, L, j);
-        L.PC[j] = pedersen_commit(sc_rinv, rho_j);
+        L.PC[j] = bp::secret_commit(sc_rinv, rho_j);
     }
 }
 
 inline void compute_layer_PC(Layer& L, const SecKey& sk, const std::vector<Fp>& R, size_t S) {
+    L.R_PC.resize(S);
     L.PC.resize(S);
     for (size_t j = 0; j < S; j++) {
         Fp R_inv_j = fp_inv(R[j]);
+        Scalar sc_r = sc_from_fp_signed(R[j]);
         Scalar sc_rinv = sc_from_fp_signed(R_inv_j);
+        Scalar alpha_j = derive_r_alpha(sk, L, j);
 
         Sha256 h;
         h.init();
@@ -712,7 +798,8 @@ inline void compute_layer_PC(Layer& L, const SecKey& sk, const std::vector<Fp>& 
         h.finish(rho_bytes);
         Scalar rho_j = sc_reduce256(rho_bytes);
 
-        L.PC[j] = pedersen_commit(sc_rinv, rho_j);
+        L.R_PC[j] = bp::secret_commit(sc_r, alpha_j);
+        L.PC[j] = bp::secret_commit(sc_rinv, rho_j);
     }
 }
 
@@ -723,14 +810,21 @@ inline Cipher synth(const PubKey& pk, const SecKey& sk, const std::vector<Fp>& v
 
     Layer L{};
     L.rule = RRule::BASE;
-    L.seed.nonce = make_nonce128();
-    L.seed.ztag = prg_layer_ztag(pk.canon_tag, L.seed.nonce);
+    std::vector<Fp> R;
+    for (size_t attempt = 0; attempt < 16 && R.empty(); ++attempt) {
+        L.seed.nonce = make_nonce128();
+        L.seed.ztag = prg_layer_ztag(pk.canon_tag, L.seed.nonce);
+        auto candidate = circuit_prf_R_slots(pk, sk, L.seed, S);
+        if (circuit_prf_slots_nonzero(candidate))
+            R = std::move(candidate);
+    }
+    if (R.empty())
+        throw std::runtime_error("pvac: circuit prf nonzero mask generation failed");
 
     entropy::Budget b = entropy::Budget::compute(pk.prm, depth);
     delta::Gen dg{ pk, sk, L.seed };
     delta::Set ds = delta::Set::make(dg, b, S);
 
-    auto R = prf_R_slots(pk, sk, L.seed, S);
     L.R_com = compute_R_com_base(pk.canon_tag, L.seed.ztag, L.seed.nonce.lo, L.seed.nonce.hi, R);
     compute_layer_PC(L, sk, R, S);
     auto va = field::Op::sub(v, ds.agg);
@@ -807,14 +901,21 @@ inline Cipher synth_seeded(const PubKey& pk, const SecKey& sk, const std::vector
 
     Layer L{};
     L.rule = RRule::BASE;
-    L.seed.nonce = rng.nonce128();
-    L.seed.ztag = prg_layer_ztag(pk.canon_tag, L.seed.nonce);
+    std::vector<Fp> R;
+    for (size_t attempt = 0; attempt < 16 && R.empty(); ++attempt) {
+        L.seed.nonce = rng.nonce128();
+        L.seed.ztag = prg_layer_ztag(pk.canon_tag, L.seed.nonce);
+        auto candidate = circuit_prf_R_slots(pk, sk, L.seed, S);
+        if (circuit_prf_slots_nonzero(candidate))
+            R = std::move(candidate);
+    }
+    if (R.empty())
+        throw std::runtime_error("pvac: circuit prf nonzero mask generation failed");
 
     entropy::Budget b = entropy::Budget::compute(pk.prm, depth);
     delta::Gen dg{ pk, sk, L.seed };
     delta::Set ds = delta::Set::make(dg, b, S);
 
-    auto R = prf_R_slots(pk, sk, L.seed, S);
     L.R_com = compute_R_com_base(pk.canon_tag, L.seed.ztag, L.seed.nonce.lo, L.seed.nonce.hi, R);
     compute_layer_PC(L, sk, R, S);
     auto va = field::Op::sub(v, ds.agg);
@@ -871,6 +972,8 @@ inline void compact_edges(const PubKey& pk, Cipher& C) {
 }
 
 inline void compact_layers(Cipher& C) {
+    if (!is_valid_cipher_shape(C))
+        throw std::runtime_error("pvac: compact layers shape rejected");
     size_t L = C.L.size();
     if (L == 0) return;
 
@@ -940,9 +1043,29 @@ inline Cipher combine_ciphers(const PubKey& pk, const Cipher& a, const Cipher& b
     return core::fuse(pk, a, b);
 }
 
+inline Cipher enc_fp_wrapped_depth(const PubKey& pk, const SecKey& sk, const std::vector<Fp>& v, int d) {
+    std::vector<Fp> m(v.size());
+    for (size_t j = 0; j < v.size(); ++j) m[j] = rand_fp_nonzero();
+    return combine_ciphers(pk,
+        enc_fp_depth(pk, sk, field::Op::add(v, m), d),
+        enc_fp_depth(pk, sk, field::Op::neg(m), d));
+}
+
+inline Cipher enc_fp_wrapped_depth(const PubKey& pk, const SecKey& sk, const Fp& v, int d) {
+    return enc_fp_wrapped_depth(pk, sk, std::vector<Fp>{v}, d);
+}
+
+inline Cipher enc_fp_raw_depth(const PubKey& pk, const SecKey& sk, const std::vector<Fp>& v, int d) {
+    return enc_fp_depth(pk, sk, v, d);
+}
+
+inline Cipher enc_fp_raw_depth(const PubKey& pk, const SecKey& sk, const Fp& v, int d) {
+    return enc_fp_depth(pk, sk, v, d);
+}
+
 inline Cipher enc_value_depth(const PubKey& pk, const SecKey& sk, uint64_t v, int d) {
     std::vector<Fp> vals = {fp_from_u64(v)};
-    std::vector<Fp> m = {field::Op::rnd()};
+    std::vector<Fp> m = {rand_fp_nonzero()};
     return combine_ciphers(pk,
         enc_fp_depth(pk, sk, field::Op::add(vals, m), d),
         enc_fp_depth(pk, sk, field::Op::neg(m), d));
@@ -955,7 +1078,7 @@ inline Cipher enc_value(const PubKey& pk, const SecKey& sk, uint64_t v) {
 inline Cipher enc_values_depth(const PubKey& pk, const SecKey& sk, const std::vector<uint64_t>& v, int d) {
     size_t S = v.size();
     std::vector<Fp> vals(S), m(S);
-    for (size_t j = 0; j < S; ++j) { vals[j] = fp_from_u64(v[j]); m[j] = field::Op::rnd(); }
+    for (size_t j = 0; j < S; ++j) { vals[j] = fp_from_u64(v[j]); m[j] = rand_fp_nonzero(); }
     return combine_ciphers(pk,
         enc_fp_depth(pk, sk, field::Op::add(vals, m), d),
         enc_fp_depth(pk, sk, field::Op::neg(m), d));
@@ -966,7 +1089,7 @@ inline Cipher enc_values(const PubKey& pk, const SecKey& sk, const std::vector<u
 }
 
 inline Cipher enc_zero_depth(const PubKey& pk, const SecKey& sk, int d) {
-    std::vector<Fp> m = {field::Op::rnd()};
+    std::vector<Fp> m = {rand_fp_nonzero()};
     return combine_ciphers(pk, enc_fp_depth(pk, sk, m, d), enc_fp_depth(pk, sk, field::Op::neg(m), d));
 }
 
@@ -1008,9 +1131,9 @@ inline Cipher enc_value_seeded(const PubKey& pk, const SecKey& sk, uint64_t v, c
     auto scoped = enc_seed_scope(pk, seed, "value", vals.size(), 0, vals);
     SeedableRng rng = make_seeded_rng(scoped.data());
     std::vector<Fp> m = {rng.fp_nonzero()};
-    return combine_ciphers(pk,
-        enc_fp_depth_seeded(pk, sk, field::Op::add(vals, m), 0, rng),
-        enc_fp_depth_seeded(pk, sk, field::Op::neg(m), 0, rng));
+    auto pos = enc_fp_depth_seeded(pk, sk, field::Op::add(vals, m), 0, rng);
+    auto neg = enc_fp_depth_seeded(pk, sk, field::Op::neg(m), 0, rng);
+    return combine_ciphers(pk, pos, neg);
 }
 
 inline Cipher enc_value_depth_seeded(const PubKey& pk, const SecKey& sk, uint64_t v, int d, const uint8_t seed[32]) {
@@ -1018,9 +1141,9 @@ inline Cipher enc_value_depth_seeded(const PubKey& pk, const SecKey& sk, uint64_
     auto scoped = enc_seed_scope(pk, seed, "value_depth", vals.size(), d, vals);
     SeedableRng rng = make_seeded_rng(scoped.data());
     std::vector<Fp> m = {rng.fp_nonzero()};
-    return combine_ciphers(pk,
-        enc_fp_depth_seeded(pk, sk, field::Op::add(vals, m), d, rng),
-        enc_fp_depth_seeded(pk, sk, field::Op::neg(m), d, rng));
+    auto pos = enc_fp_depth_seeded(pk, sk, field::Op::add(vals, m), d, rng);
+    auto neg = enc_fp_depth_seeded(pk, sk, field::Op::neg(m), d, rng);
+    return combine_ciphers(pk, pos, neg);
 }
 
 inline Cipher enc_values_seeded(const PubKey& pk, const SecKey& sk, const std::vector<uint64_t>& v, const uint8_t seed[32]) {
@@ -1030,9 +1153,9 @@ inline Cipher enc_values_seeded(const PubKey& pk, const SecKey& sk, const std::v
     auto scoped = enc_seed_scope(pk, seed, "values", vals.size(), 0, vals);
     SeedableRng rng = make_seeded_rng(scoped.data());
     for (size_t j = 0; j < S; ++j) m[j] = rng.fp_nonzero();
-    return combine_ciphers(pk,
-        enc_fp_depth_seeded(pk, sk, field::Op::add(vals, m), 0, rng),
-        enc_fp_depth_seeded(pk, sk, field::Op::neg(m), 0, rng));
+    auto pos = enc_fp_depth_seeded(pk, sk, field::Op::add(vals, m), 0, rng);
+    auto neg = enc_fp_depth_seeded(pk, sk, field::Op::neg(m), 0, rng);
+    return combine_ciphers(pk, pos, neg);
 }
 
 inline Cipher enc_zero_seeded(const PubKey& pk, const SecKey& sk, const uint8_t seed[32]) {
@@ -1040,9 +1163,9 @@ inline Cipher enc_zero_seeded(const PubKey& pk, const SecKey& sk, const uint8_t 
     auto scoped = enc_seed_scope(pk, seed, "zero", vals.size(), 0, vals);
     SeedableRng rng = make_seeded_rng(scoped.data());
     std::vector<Fp> m = {rng.fp_nonzero()};
-    return combine_ciphers(pk,
-        enc_fp_depth_seeded(pk, sk, m, 0, rng),
-        enc_fp_depth_seeded(pk, sk, field::Op::neg(m), 0, rng));
+    auto pos = enc_fp_depth_seeded(pk, sk, m, 0, rng);
+    auto neg = enc_fp_depth_seeded(pk, sk, field::Op::neg(m), 0, rng);
+    return combine_ciphers(pk, pos, neg);
 }
 
 }

@@ -1,10 +1,15 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2023-2026 Octra Labs <dev@octra.org>
+
 #pragma once
 
 #include <cstdint>
 #include <cstring>
+#include <array>
 #include <vector>
 #include <unordered_set>
 #include <numeric>
+#include <stdexcept>
 
 #include "../core/types.hpp"
 #include "../core/hash.hpp"
@@ -15,17 +20,27 @@ inline std::vector<int> prg_choose_k(
     int k,
     int N,
     const char * label,
-    const std::vector<uint64_t> & words
+    const std::vector<uint64_t> & words,
+    size_t draw_factor = 0
 ) {
+    if (k < 0 || N < 0)
+        throw std::runtime_error("pvac: unique sample negative domain rejected");
+    if (k > N)
+        throw std::runtime_error("pvac: unique sample exceeds domain");
+    if (draw_factor && static_cast<size_t>(k) > SIZE_MAX / draw_factor)
+        throw std::runtime_error("pvac: sampling effort overflow");
+
     struct Ctr {
         const char * L;
-        std::vector<uint64_t>   w;
+        std::vector<uint64_t> w;
         uint64_t ctr;
         uint8_t buf[32];
         int idx;
+        bool capped;
+        size_t remaining;
 
-        Ctr(const char * lab, const std::vector<uint64_t> & ww)
-            : L(lab), w(ww), ctr(0), idx(32) {}
+        Ctr(const char * lab, const std::vector<uint64_t> & ww, size_t factor, size_t count)
+            : L(lab), w(ww), ctr(0), idx(32), capped(factor != 0), remaining(factor * count) {}
 
         void refill() {
             uint8_t out[32];
@@ -50,6 +65,11 @@ inline std::vector<int> prg_choose_k(
         }
 
         uint64_t rnd() {
+            if (capped) {
+                if (remaining == 0)
+                    throw std::runtime_error("pvac: sampling effort exhausted");
+                --remaining;
+            }
             if (idx >= 32) {
                 refill();
             }
@@ -72,7 +92,7 @@ inline std::vector<int> prg_choose_k(
                 }
             }
         }
-    } rng(label, words);
+    } rng(label, words, draw_factor, static_cast<size_t>(k));
 
     std::unordered_set<int> used;
     used.reserve((size_t)k * 2 + 1);
@@ -88,6 +108,37 @@ inline std::vector<int> prg_choose_k(
     }
 
     return out;
+}
+
+inline uint64_t prg_u64(
+    const char * label,
+    const std::vector<uint64_t> & words
+) {
+    Sha256 s;
+
+    s.init();
+    s.update(label, std::strlen(label));
+
+    for (uint64_t x : words) {
+        uint8_t b[8];
+        store_le64(b, x);
+        s.update(b, 8);
+    }
+
+    std::array<uint8_t, 32> out{};
+    s.finish(out.data());
+    return load_le64(out.data());
+}
+
+inline int mixed_weight(
+    int base,
+    int limit,
+    const char * label,
+    const std::vector<uint64_t> & words
+) {
+    if (base < limit && (prg_u64(label, words) & 1ull))
+        return base + 1;
+    return base;
 }
 
 inline Ubk gen_ubk_public(uint64_t canon_tag, int m_bits) {
@@ -187,8 +238,6 @@ inline BitVec apply_perm_sigma(const BitVec & v, const std::vector<int> & inv) {
 inline void gen_H(PubKey & pk) {
     int m = pk.prm.m_bits;
     int n = pk.prm.n_bits;
-    int wt = pk.prm.h_col_wt;
-
     pk.H.resize(n, BitVec::make(m));
 
     for (int c = 0; c < n; c++) {
@@ -197,11 +246,12 @@ inline void gen_H(PubKey & pk) {
         std::vector<uint64_t> words {
             (uint64_t)m,
             (uint64_t)n,
-            (uint64_t)wt,
+            (uint64_t)pk.prm.h_col_wt,
             (uint64_t)c,
             pk.canon_tag
         };
 
+        int wt = mixed_weight(pk.prm.h_col_wt, m, "pvac.H.weight", words);
         auto rows = prg_choose_k(wt, m, Dom::H_GEN, words);
 
         for (int r : rows) {
@@ -263,7 +313,8 @@ inline BitVec sigma_from_H(
     Nonce128 nonce,
     uint16_t idx,
     uint8_t ch,
-    uint64_t salt
+    uint64_t salt,
+    size_t draw_factor = 0
 ) {
     int m = pk.prm.m_bits;
     int n = pk.prm.n_bits;
@@ -280,13 +331,14 @@ inline BitVec sigma_from_H(
         salt
     };
 
-    auto cols = prg_choose_k(pk.prm.x_col_wt, n, Dom::X_SEED, words);
+    auto cols = prg_choose_k(pk.prm.x_col_wt, n, Dom::X_SEED, words, draw_factor);
 
     for (int c : cols) {
         s.xor_with(pk.H[c]);
     }
 
-    auto noise = prg_choose_k(pk.prm.err_wt, m, Dom::NOISE, words);
+    int noise_wt = mixed_weight(pk.prm.err_wt, m, "pvac.noise.weight", words);
+    auto noise = prg_choose_k(noise_wt, m, Dom::NOISE, words, draw_factor);
 
     for (int r : noise) {
         s.w[(size_t)r >> 6] ^= (1ull << (r & 63));

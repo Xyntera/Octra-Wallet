@@ -1,9 +1,15 @@
 class Wallet {
   final String address;
   final String privateKeyBase64;
-  final String? mnemonic; 
+  final String? mnemonic;
   final String name;
   final int color;
+
+  /// HD derivation account index (see utils/derivation.dart deriveForNetwork).
+  /// 0 is the primary account created/imported from the seed phrase; accounts
+  /// added through "Add derived account" use 1, 2, ... Wallets stored before
+  /// v1.3.0 have no index and default to 0.
+  final int accountIndex;
 
   Wallet({
     required this.address,
@@ -11,6 +17,7 @@ class Wallet {
     this.mnemonic,
     String? name,
     int? color,
+    this.accountIndex = 0,
   }) :
     name = name ?? "Wallet",
     color = color ?? 0xFF357AF6; // System Blue default
@@ -21,6 +28,7 @@ class Wallet {
     'mnemonic': mnemonic,
     'name': name,
     'color': color,
+    'accountIndex': accountIndex,
   };
 
   factory Wallet.fromJson(Map<String, dynamic> json) {
@@ -30,6 +38,7 @@ class Wallet {
       mnemonic: json['mnemonic'],
       name: json['name'],
       color: json['color'],
+      accountIndex: (json['accountIndex'] as num?)?.toInt() ?? 0,
     );
   }
 }

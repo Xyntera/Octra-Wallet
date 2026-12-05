@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2023-2026 Octra Labs <dev@octra.org>
+
 #pragma once
 
 #include <cstdint>
@@ -5,6 +8,7 @@
 #include <cassert>
 #include "transcript.hpp"
 #include "generators.hpp"
+#include "prover_msm.hpp"
 #include "../ristretto255.hpp"
 
 namespace pvac {
@@ -17,31 +21,44 @@ struct InnerProductProof {
     Scalar b;
 };
 
+inline size_t msm_digit(const std::array<uint8_t, 32>& bytes, size_t bit, size_t width) {
+    if (bit >= 256 || width == 0 || width > 16)
+        throw std::runtime_error("pvac: scalar window rejected");
+    const size_t byte = bit / 8;
+    uint32_t word = 0;
+    for (size_t index = 0; index < 3 && byte + index < bytes.size(); ++index)
+        word |= uint32_t{bytes[byte + index]} << (8 * index);
+    return (word >> (bit % 8)) & ((size_t{1} << width) - 1);
+}
+
 inline RistrettoPoint multi_scalar_mul(
     const std::vector<Scalar>& scalars,
     const std::vector<RistrettoPoint>& points
 ) {
-    assert(scalars.size() == points.size());
+    if (scalars.size() != points.size())
+        throw std::runtime_error("pvac: scalar and point counts differ");
     size_t n = scalars.size();
     if (n == 0) return rist_identity();
 
-    std::vector<ExtPoint> pts(n);
-    for (size_t i = 0; i < n; i++)
-        pts[i] = rist_decode_or_throw(points[i]);
-
-    std::vector<std::array<uint8_t, 32>> sbytes(n);
-    for (size_t i = 0; i < n; i++)
-        sc_tobytes(sbytes[i].data(), scalars[i]);
-
     if (n <= 2) {
+        std::vector<ExtPoint> pts(n);
+        for (size_t i = 0; i < n; i++)
+            pts[i] = rist_decode_or_throw(points[i]);
         ExtPoint acc = ext_identity();
         for (size_t i = 0; i < n; i++)
             acc = ext_add(acc, ext_scalarmul(pts[i], scalars[i]));
         return rist_encode(acc);
     }
 
+    std::vector<ProverPoint> pts;
+    pts.reserve(n);
+    for (const auto& point : points) pts.push_back(prover_point(point));
+    std::vector<std::array<uint8_t, 32>> sbytes(n);
+    for (size_t i = 0; i < n; i++)
+        sc_tobytes(sbytes[i].data(), scalars[i]);
+
     size_t w = 1;
-    { size_t tmp = n; while (tmp >>= 1) w++; }
+    { size_t count = n; while (count >>= 1) w++; }
     if (w > 16) w = 16;
 
     size_t num_buckets = (1ULL << w) - 1;
@@ -49,30 +66,23 @@ inline RistrettoPoint multi_scalar_mul(
     size_t num_windows = (256 + w - 1) / w;
 
     ExtPoint result = ext_identity();
+    std::vector<ExtPoint> buckets(num_buckets);
 
     for (size_t win_idx = num_windows; win_idx > 0; win_idx--) {
 
         for (size_t d = 0; d < w; d++)
             result = ext_double(result);
 
-        std::vector<ExtPoint> buckets(num_buckets, ext_identity());
+        std::fill(buckets.begin(), buckets.end(), ext_identity());
 
         size_t bit_start = (win_idx - 1) * w;
 
         for (size_t i = 0; i < n; i++) {
 
-            uint32_t bucket_idx = 0;
-            for (size_t b = 0; b < w; b++) {
-                size_t bit = bit_start + b;
-                if (bit >= 256) break;
-                size_t byte_idx = bit >> 3;
-                size_t bit_in_byte = bit & 7;
-                if ((sbytes[i][byte_idx] >> bit_in_byte) & 1)
-                    bucket_idx |= (1U << b);
-            }
+            const auto bucket_idx = msm_digit(sbytes[i], bit_start, w);
 
             if (bucket_idx == 0) continue;
-            buckets[bucket_idx - 1] = ext_add(buckets[bucket_idx - 1], pts[i]);
+            buckets[bucket_idx - 1] = prover_add(buckets[bucket_idx - 1], pts[i]);
         }
 
         ExtPoint running_sum = ext_identity();
@@ -89,11 +99,11 @@ inline RistrettoPoint multi_scalar_mul(
     return rist_encode(result);
 }
 
-inline Scalar inner_product(const std::vector<Scalar>& a, const std::vector<Scalar>& b) {
+inline Scalar inner_product(const std::vector<Scalar>& a, const std::vector<Scalar>& b, const ScalarOps& ops = ScalarOps()) {
     assert(a.size() == b.size());
     Scalar result = sc_zero();
     for (size_t i = 0; i < a.size(); i++)
-        result = sc_add(result, sc_mul(a[i], b[i]));
+        result = sc_add(result, ops.mul(a[i], b[i]));
     return result;
 }
 
@@ -103,13 +113,17 @@ inline InnerProductProof ipp_prove(
     std::vector<Scalar> a,
     std::vector<Scalar> b,
     std::vector<RistrettoPoint> G_vec,
-    std::vector<RistrettoPoint> H_vec
+    std::vector<RistrettoPoint> H_vec,
+    const std::vector<Scalar>& h_scale = {}
 ) {
+    const auto& ops = transcript.ops;
     size_t n = a.size();
     assert(n == b.size());
     assert(n == G_vec.size());
     assert(n == H_vec.size());
     assert(n > 0 && (n & (n - 1)) == 0);
+    if (!h_scale.empty() && h_scale.size() != n)
+        throw std::runtime_error("pvac: generator scale count differs");
 
     size_t lg = log2_size(n);
     InnerProductProof proof;
@@ -122,8 +136,8 @@ inline InnerProductProof ipp_prove(
         Scalar c_L = sc_zero();
         Scalar c_R = sc_zero();
         for (size_t i = 0; i < half; i++) {
-            c_L = sc_add(c_L, sc_mul(a[i], b[half + i]));
-            c_R = sc_add(c_R, sc_mul(a[half + i], b[i]));
+            c_L = sc_add(c_L, ops.mul(a[i], b[half + i]));
+            c_R = sc_add(c_R, ops.mul(a[half + i], b[i]));
         }
 
         {
@@ -137,13 +151,15 @@ inline InnerProductProof ipp_prove(
                 points.push_back(G_vec[half + i]);
             }
             for (size_t i = 0; i < half; i++) {
-                scalars.push_back(b[half + i]);
+                scalars.push_back(k == 0 && !h_scale.empty()
+                    ? sc_mul(b[half + i], h_scale[i], ScalarRule::Wide)
+                    : b[half + i]);
                 points.push_back(H_vec[i]);
             }
             scalars.push_back(c_L);
             points.push_back(Q);
 
-            proof.L[k] = multi_scalar_mul(scalars, points);
+            proof.L[k] = prover_msm(scalars, points);
         }
 
         {
@@ -157,19 +173,21 @@ inline InnerProductProof ipp_prove(
                 points.push_back(G_vec[i]);
             }
             for (size_t i = 0; i < half; i++) {
-                scalars.push_back(b[i]);
+                scalars.push_back(k == 0 && !h_scale.empty()
+                    ? sc_mul(b[i], h_scale[half + i], ScalarRule::Wide)
+                    : b[i]);
                 points.push_back(H_vec[half + i]);
             }
             scalars.push_back(c_R);
             points.push_back(Q);
 
-            proof.R[k] = multi_scalar_mul(scalars, points);
+            proof.R[k] = prover_msm(scalars, points);
         }
 
         transcript.append_point("L", proof.L[k]);
         transcript.append_point("R", proof.R[k]);
         Scalar u_k = transcript.challenge_scalar("u");
-        Scalar u_k_inv = sc_inv(u_k);
+        Scalar u_k_inv = ops.inv(u_k);
 
         std::vector<Scalar> a_new(half);
         std::vector<Scalar> b_new(half);
@@ -177,16 +195,20 @@ inline InnerProductProof ipp_prove(
         std::vector<RistrettoPoint> H_new(half);
 
         for (size_t i = 0; i < half; i++) {
-            a_new[i] = sc_add(sc_mul(a[i], u_k), sc_mul(a[half + i], u_k_inv));
-            b_new[i] = sc_add(sc_mul(b[i], u_k_inv), sc_mul(b[half + i], u_k));
+            a_new[i] = sc_add(ops.mul(a[i], u_k), ops.mul(a[half + i], u_k_inv));
+            b_new[i] = sc_add(ops.mul(b[i], u_k_inv), ops.mul(b[half + i], u_k));
 
-            G_new[i] = multi_scalar_mul(
+            G_new[i] = prover_msm(
                 {u_k_inv, u_k},
                 {G_vec[i], G_vec[half + i]}
             );
 
-            H_new[i] = multi_scalar_mul(
-                {u_k, u_k_inv},
+            const auto h_left = k == 0 && !h_scale.empty()
+                ? sc_mul(u_k, h_scale[i], ScalarRule::Wide) : u_k;
+            const auto h_right = k == 0 && !h_scale.empty()
+                ? sc_mul(u_k_inv, h_scale[half + i], ScalarRule::Wide) : u_k_inv;
+            H_new[i] = prover_msm(
+                {h_left, h_right},
                 {H_vec[i], H_vec[half + i]}
             );
         }
@@ -205,19 +227,20 @@ inline InnerProductProof ipp_prove(
 }
 
 inline std::vector<Scalar> ipp_verification_scalars(
-    const std::vector<Scalar>& challenges
+    const std::vector<Scalar>& challenges,
+    const ScalarOps& ops = ScalarOps()
 ) {
     size_t lg = challenges.size();
     size_t n = 1ULL << lg;
 
     std::vector<Scalar> u_inv(lg);
     for (size_t k = 0; k < lg; k++)
-        u_inv[k] = sc_inv(challenges[k]);
+        u_inv[k] = ops.inv(challenges[k]);
 
     std::vector<Scalar> s(n);
     s[0] = Scalar{{1, 0, 0, 0}};
     for (size_t k = 0; k < lg; k++)
-        s[0] = sc_mul(s[0], u_inv[k]);
+        s[0] = ops.mul(s[0], u_inv[k]);
 
     for (size_t i = 1; i < n; i++) {
 
@@ -226,28 +249,28 @@ inline std::vector<Scalar> ipp_verification_scalars(
         while (tmp >>= 1) k++;
 
         size_t challenge_idx = lg - 1 - k;
-        Scalar u_sq = sc_mul(challenges[challenge_idx], challenges[challenge_idx]);
-        s[i] = sc_mul(s[i ^ (1ULL << k)], u_sq);
+        Scalar u_sq = ops.mul(challenges[challenge_idx], challenges[challenge_idx]);
+        s[i] = ops.mul(s[i ^ (1ULL << k)], u_sq);
     }
 
     return s;
 }
 
-inline std::vector<Scalar> batch_sc_inv(const std::vector<Scalar>& vals) {
+inline std::vector<Scalar> batch_sc_inv(const std::vector<Scalar>& vals, const ScalarOps& ops = ScalarOps()) {
     size_t n = vals.size();
     if (n == 0) return {};
 
     std::vector<Scalar> prefix(n);
     prefix[0] = vals[0];
     for (size_t i = 1; i < n; i++)
-        prefix[i] = sc_mul(prefix[i-1], vals[i]);
+        prefix[i] = ops.mul(prefix[i-1], vals[i]);
 
-    Scalar inv_all = sc_inv(prefix[n-1]);
+    Scalar inv_all = ops.inv(prefix[n-1]);
 
     std::vector<Scalar> result(n);
     for (size_t i = n - 1; i > 0; i--) {
-        result[i] = sc_mul(inv_all, prefix[i-1]);
-        inv_all = sc_mul(inv_all, vals[i]);
+        result[i] = ops.mul(inv_all, prefix[i-1]);
+        inv_all = ops.mul(inv_all, vals[i]);
     }
     result[0] = inv_all;
 
@@ -261,6 +284,7 @@ inline bool ipp_verify(
     const InnerProductProof& proof,
     size_t n
 ) {
+    const auto& ops = transcript.ops;
     size_t lg = proof.L.size();
     if (proof.R.size() != lg) return false;
     if ((1ULL << lg) != n) return false;
@@ -272,25 +296,25 @@ inline bool ipp_verify(
         challenges[k] = transcript.challenge_scalar("u");
     }
 
-    auto s = ipp_verification_scalars(challenges);
+    auto s = ipp_verification_scalars(challenges, ops);
 
-    auto s_inv = batch_sc_inv(s);
+    auto s_inv = batch_sc_inv(s, ops);
 
     std::vector<Scalar> scalars;
     std::vector<RistrettoPoint> points;
     scalars.reserve(2 * n + 2 * lg + 2);
     points.reserve(2 * n + 2 * lg + 2);
 
-    Scalar ab = sc_mul(proof.a, proof.b);
+    Scalar ab = ops.mul(proof.a, proof.b);
 
     const auto& gen = generators();
     for (size_t i = 0; i < n; i++) {
-        scalars.push_back(sc_mul(proof.a, s[i]));
+        scalars.push_back(ops.mul(proof.a, s[i]));
         points.push_back(gen.G(i));
     }
 
     for (size_t i = 0; i < n; i++) {
-        scalars.push_back(sc_mul(proof.b, s_inv[i]));
+        scalars.push_back(ops.mul(proof.b, s_inv[i]));
         points.push_back(gen.H(i));
     }
 
@@ -299,8 +323,8 @@ inline bool ipp_verify(
 
     std::vector<Scalar> u_sqs(lg);
     for (size_t k = 0; k < lg; k++)
-        u_sqs[k] = sc_mul(challenges[k], challenges[k]);
-    auto u_inv_sqs = batch_sc_inv(u_sqs);
+        u_sqs[k] = ops.mul(challenges[k], challenges[k]);
+    auto u_inv_sqs = batch_sc_inv(u_sqs, ops);
 
     for (size_t k = 0; k < lg; k++) {
         scalars.push_back(sc_neg(u_sqs[k]));

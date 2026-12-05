@@ -1,6 +1,9 @@
 allprojects {
     repositories {
         google()
+        // Maven Central mirror (see settings.gradle note): avoids the
+        // repo.maven.apache.org 429 rate limit on GitHub-hosted runners.
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
         mavenCentral()
     }
 }

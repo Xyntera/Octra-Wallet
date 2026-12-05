@@ -24,6 +24,7 @@ import '../wallet.dart';
 import 'wallet_setup.dart';
 import 'pin_screen.dart';
 import 'portfolio.dart';
+import 'exchange.dart';
 import 'scanner.dart';
 
 const int _octMicro = 1000000;
@@ -43,7 +44,8 @@ bool _looksLikeOctraAddress(String value) {
 String _friendlyError(Object error) {
   var text = error.toString();
   text = text
-      .replaceFirst(RegExp(r'^(StateError|Exception|Bad state|Error)[:\s]*'), '')
+      .replaceFirst(
+          RegExp(r'^(StateError|Exception|Bad state|Error)[:\s]*'), '')
       .replaceFirst(RegExp(r'^TimeoutException[:\s]*'), '')
       .trim();
   final lower = text.toLowerCase();
@@ -71,7 +73,8 @@ Future<bool> _confirmWalletAction(BuildContext context) async {
   if (!context.mounted) return false;
 
   if (!wallet.hasPinSync) {
-    final String? pin = await Navigator.of(context, rootNavigator: true).push<String>(
+    final String? pin =
+        await Navigator.of(context, rootNavigator: true).push<String>(
       CupertinoPageRoute(
         fullscreenDialog: true,
         builder: (_) => const PinScreen(isSettingPin: true),
@@ -234,44 +237,86 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-class HomeTabScaffold extends StatelessWidget {
+class HomeTabScaffold extends StatefulWidget {
   const HomeTabScaffold({super.key});
+
+  @override
+  State<HomeTabScaffold> createState() => _HomeTabScaffoldState();
+}
+
+class _HomeTabScaffoldState extends State<HomeTabScaffold> {
+  final CupertinoTabController _tabController = CupertinoTabController();
+  int _fadeGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController.addListener(_onTabChanged);
+  }
+
+  void _onTabChanged() {
+    // Shared fade-through between tabs + a light selection haptic.
+    HapticFeedback.selectionClick();
+    setState(() => _fadeGeneration++);
+  }
+
+  @override
+  void dispose() {
+    _tabController.removeListener(_onTabChanged);
+    _tabController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        CupertinoTabScaffold(
-          tabBar: CupertinoTabBar(
-            backgroundColor: const Color(0xCC1C1C1E),
-            activeColor: CupertinoColors.systemBlue,
-            items: const [
-              BottomNavigationBarItem(
-                icon: Icon(CupertinoIcons.home),
-                label: 'Home',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(CupertinoIcons.chart_bar_alt_fill),
-                label: 'Portfolio',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(CupertinoIcons.time),
-                label: 'History',
-              ),
-            ],
+        TweenAnimationBuilder<double>(
+          key: ValueKey(_fadeGeneration),
+          tween: Tween(begin: 0.55, end: 1.0),
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+          builder: (context, opacity, child) =>
+              Opacity(opacity: opacity, child: child),
+          child: CupertinoTabScaffold(
+            controller: _tabController,
+            tabBar: CupertinoTabBar(
+              backgroundColor: const Color(0xCC1C1C1E),
+              activeColor: CupertinoColors.systemBlue,
+              items: const [
+                BottomNavigationBarItem(
+                  icon: Icon(CupertinoIcons.home),
+                  label: 'Home',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(CupertinoIcons.arrow_2_circlepath),
+                  label: 'Exchange',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(CupertinoIcons.chart_bar_alt_fill),
+                  label: 'Portfolio',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(CupertinoIcons.time),
+                  label: 'History',
+                ),
+              ],
+            ),
+            tabBuilder: (context, index) {
+              switch (index) {
+                case 0:
+                  return const DashboardTab();
+                case 1:
+                  return const ExchangeTab();
+                case 2:
+                  return const PortfolioTab();
+                case 3:
+                  return const HistoryTab();
+                default:
+                  return const DashboardTab();
+              }
+            },
           ),
-          tabBuilder: (context, index) {
-            switch (index) {
-              case 0:
-                return const DashboardTab();
-              case 1:
-                return const PortfolioTab();
-              case 2:
-                return const HistoryTab();
-              default:
-                return const DashboardTab();
-            }
-          },
         ),
         const _PvacBusyOverlay(),
       ],
@@ -471,7 +516,9 @@ class _DashboardTabState extends State<DashboardTab> {
                       end: Alignment.bottomRight,
                     ),
                     icon: CupertinoIcons.globe,
-                  ).animate(key: ValueKey('pub-${wallet.address}')).scale(delay: 100.ms),
+                  )
+                      .animate(key: ValueKey('pub-${wallet.address}'))
+                      .scale(delay: 100.ms),
                   const SizedBox(height: 12),
                   _buildBalanceCard(
                     title: 'Private Balance',
@@ -482,7 +529,9 @@ class _DashboardTabState extends State<DashboardTab> {
                       end: Alignment.bottomRight,
                     ),
                     icon: CupertinoIcons.lock_shield,
-                  ).animate(key: ValueKey('priv-${wallet.address}')).scale(delay: 140.ms),
+                  )
+                      .animate(key: ValueKey('priv-${wallet.address}'))
+                      .scale(delay: 140.ms),
                   const SizedBox(height: 12),
                   Text(
                     walletCtrl.nativeCore.isAvailable
@@ -513,62 +562,63 @@ class _DashboardTabState extends State<DashboardTab> {
                   const SizedBox(height: 32),
                   RepaintBoundary(
                     child: Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 22,
-                    runSpacing: 20,
-                    children: [
-                      _buildActionButton(
-                        context,
-                        icon: CupertinoIcons.arrow_up_right,
-                        label: 'Send',
-                        onTap: () => _showPublicSendSheet(context),
-                      ),
-                      _buildActionButton(
-                        context,
-                        icon: CupertinoIcons.arrow_down_doc,
-                        label: 'Receive',
-                        onTap: () => _showReceiveSheet(context, wallet.address),
-                      ),
-                      _buildActionButton(
-                        context,
-                        icon: CupertinoIcons.lock_rotation,
-                        label: 'Encrypt',
-                        onTap: () =>
-                            _showPrivacyAmountSheet(context, encrypt: true),
-                      ),
-                      _buildActionButton(
-                        context,
-                        icon: CupertinoIcons.lock_open,
-                        label: 'Decrypt',
-                        onTap: () =>
-                            _showPrivacyAmountSheet(context, encrypt: false),
-                      ),
-                      _buildActionButton(
-                        context,
-                        icon: CupertinoIcons.paperplane,
-                        label: 'Private Send',
-                        onTap: () => _showPrivateSendSheet(context),
-                      ),
-                      _buildActionButton(
-                        context,
-                        icon: CupertinoIcons.tray_arrow_down,
-                        label: 'Claims',
-                        onTap: () => _showStealthClaimsSheet(context),
-                      ),
-                      _buildActionButton(
-                        context,
-                        icon: CupertinoIcons.person_3,
-                        label: 'Bulk',
-                        onTap: () => _showBulkSendSheet(context),
-                      ),
-                      _buildActionButton(
-                        context,
-                        icon: CupertinoIcons.square_list,
-                        label: 'Wallets',
-                        onTap: () => _showWalletsSheet(context),
-                      ),
-                    ],
-                  ).animate().fadeIn(delay: 200.ms),
+                      alignment: WrapAlignment.center,
+                      spacing: 22,
+                      runSpacing: 20,
+                      children: [
+                        _buildActionButton(
+                          context,
+                          icon: CupertinoIcons.arrow_up_right,
+                          label: 'Send',
+                          onTap: () => _showPublicSendSheet(context),
+                        ),
+                        _buildActionButton(
+                          context,
+                          icon: CupertinoIcons.arrow_down_doc,
+                          label: 'Receive',
+                          onTap: () =>
+                              _showReceiveSheet(context, wallet.address),
+                        ),
+                        _buildActionButton(
+                          context,
+                          icon: CupertinoIcons.lock_rotation,
+                          label: 'Encrypt',
+                          onTap: () =>
+                              _showPrivacyAmountSheet(context, encrypt: true),
+                        ),
+                        _buildActionButton(
+                          context,
+                          icon: CupertinoIcons.lock_open,
+                          label: 'Decrypt',
+                          onTap: () =>
+                              _showPrivacyAmountSheet(context, encrypt: false),
+                        ),
+                        _buildActionButton(
+                          context,
+                          icon: CupertinoIcons.paperplane,
+                          label: 'Private Send',
+                          onTap: () => _showPrivateSendSheet(context),
+                        ),
+                        _buildActionButton(
+                          context,
+                          icon: CupertinoIcons.tray_arrow_down,
+                          label: 'Claims',
+                          onTap: () => _showStealthClaimsSheet(context),
+                        ),
+                        _buildActionButton(
+                          context,
+                          icon: CupertinoIcons.person_3,
+                          label: 'Bulk',
+                          onTap: () => _showBulkSendSheet(context),
+                        ),
+                        _buildActionButton(
+                          context,
+                          icon: CupertinoIcons.square_list,
+                          label: 'Wallets',
+                          onTap: () => _showWalletsSheet(context),
+                        ),
+                      ],
+                    ).animate().fadeIn(delay: 200.ms),
                   ), // RepaintBoundary
                   const SizedBox(height: 40),
                 ],
@@ -620,7 +670,8 @@ class _DashboardTabState extends State<DashboardTab> {
           ),
           const SizedBox(height: 16),
           TweenAnimationBuilder<double>(
-            tween: Tween(end: balance),
+            key: ValueKey('balance-$title'),
+            tween: Tween(begin: 0, end: balance),
             duration: const Duration(milliseconds: 600),
             curve: Curves.easeOutCubic,
             builder: (context, value, _) => Text(
@@ -757,7 +808,8 @@ class _DashboardTabState extends State<DashboardTab> {
                                     children: [
                                       _buildStatusChip(
                                         icon: CupertinoIcons.globe,
-                                        label: walletCtrl.activeNetworkLabelSync,
+                                        label:
+                                            walletCtrl.activeNetworkLabelSync,
                                       ),
                                       _buildStatusChip(
                                         icon: Icons.link,
@@ -823,8 +875,7 @@ class _DashboardTabState extends State<DashboardTab> {
                       ),
                     ],
                     _buildMenuItem(
-                        dialogContext, 'Settings', CupertinoIcons.settings,
-                        () {
+                        dialogContext, 'Settings', CupertinoIcons.settings, () {
                       Navigator.pop(dialogContext);
                       Navigator.of(rootContext).push(
                         CupertinoPageRoute(
@@ -1018,8 +1069,10 @@ class _DashboardTabState extends State<DashboardTab> {
       context: context,
       builder: (context) {
         final walletCount = walletCtrl.wallets.length;
+        final canDerive =
+            walletCtrl.currentWallet?.mnemonic?.isNotEmpty ?? false;
         final maxHeight = MediaQuery.of(context).size.height * 0.6;
-        final contentHeight = 88.0 + (walletCount + 1) * 64.0;
+        final contentHeight = 88.0 + (walletCount + 2) * 64.0;
         final sheetHeight = contentHeight.clamp(220.0, maxHeight);
         return Container(
           height: sheetHeight,
@@ -1038,84 +1091,99 @@ class _DashboardTabState extends State<DashboardTab> {
               ),
               const SizedBox(height: 16),
               Expanded(
-              child: ListView.builder(
-                itemCount: walletCtrl.wallets.length + 1,
-                itemBuilder: (ctx, idx) {
-                  if (idx == walletCtrl.wallets.length) {
+                child: ListView.builder(
+                  itemCount: walletCtrl.wallets.length + (canDerive ? 2 : 1),
+                  itemBuilder: (ctx, idx) {
+                    if (idx == walletCtrl.wallets.length + 1) {
+                      return CupertinoButton(
+                        onPressed: () async {
+                          Navigator.pop(context);
+                          await walletCtrl.deriveNextAccount();
+                        },
+                        child: const Row(
+                          children: [
+                            Icon(CupertinoIcons.person_add),
+                            SizedBox(width: 8),
+                            Text('Add Derived Account (HD)'),
+                          ],
+                        ),
+                      );
+                    }
+                    if (idx == walletCtrl.wallets.length) {
+                      return CupertinoButton(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          Navigator.of(rootContext, rootNavigator: true).push(
+                            CupertinoPageRoute(
+                                builder: (_) => const WalletSetupPage()),
+                          );
+                        },
+                        child: const Row(
+                          children: [
+                            Icon(CupertinoIcons.add),
+                            SizedBox(width: 8),
+                            Text('Add Wallet'),
+                          ],
+                        ),
+                      );
+                    }
+
+                    final w = walletCtrl.wallets[idx];
+                    final isSelected = w == walletCtrl.currentWallet;
                     return CupertinoButton(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 8),
                       onPressed: () {
+                        walletCtrl.selectWallet(w);
                         Navigator.pop(context);
-                        Navigator.of(rootContext, rootNavigator: true).push(
-                          CupertinoPageRoute(
-                              builder: (_) => const WalletSetupPage()),
-                        );
                       },
-                      child: const Row(
+                      child: Row(
                         children: [
-                          Icon(CupertinoIcons.add),
-                          SizedBox(width: 8),
-                          Text('Add Wallet'),
+                          Icon(
+                            isSelected
+                                ? CupertinoIcons.check_mark_circled_solid
+                                : CupertinoIcons.circle,
+                            color: isSelected ? Colors.green : Colors.grey,
+                            size: 24,
+                          ),
+                          const SizedBox(width: 16),
+                          Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: Color(w.color),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  w.name,
+                                  style: GoogleFonts.outfit(
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                Text(
+                                  '${w.address.substring(0, 10)}...',
+                                  style: const TextStyle(
+                                      color: Colors.grey, fontSize: 13),
+                                ),
+                              ],
+                            ),
+                          ),
                         ],
                       ),
                     );
-                  }
-
-                  final w = walletCtrl.wallets[idx];
-                  final isSelected = w == walletCtrl.currentWallet;
-                  return CupertinoButton(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    onPressed: () {
-                      walletCtrl.selectWallet(w);
-                      Navigator.pop(context);
-                    },
-                    child: Row(
-                      children: [
-                        Icon(
-                          isSelected
-                              ? CupertinoIcons.check_mark_circled_solid
-                              : CupertinoIcons.circle,
-                          color: isSelected ? Colors.green : Colors.grey,
-                          size: 24,
-                        ),
-                        const SizedBox(width: 16),
-                        Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            color: Color(w.color),
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                w.name,
-                                style: GoogleFonts.outfit(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                              Text(
-                                '${w.address.substring(0, 10)}...',
-                                style: const TextStyle(
-                                    color: Colors.grey, fontSize: 13),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+                  },
+                ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
         );
       },
     );
@@ -1134,6 +1202,7 @@ class _DashboardTabState extends State<DashboardTab> {
     final addressController = TextEditingController();
     final amountController = TextEditingController();
     final messageController = TextEditingController();
+    final contacts = context.read<WalletController>().contacts;
     var isSubmitting = false;
 
     showCupertinoModalPopup(
@@ -1160,6 +1229,31 @@ class _DashboardTabState extends State<DashboardTab> {
                       'Recipient Octra address',
                       suffix: _scanSuffix(context, addressController),
                     ),
+                    if (contacts.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final contact in contacts)
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 6),
+                              color: const Color(0xFF2C2C2E),
+                              borderRadius: BorderRadius.circular(16),
+                              onPressed: () {
+                                addressController.text =
+                                    contact['address'] ?? '';
+                              },
+                              child: Text(
+                                contact['name'] ?? '',
+                                style: GoogleFonts.outfit(
+                                    color: Colors.white, fontSize: 13),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     _walletTextField(
                       amountController,
@@ -1215,7 +1309,8 @@ class _DashboardTabState extends State<DashboardTab> {
                                   // Keep the sheet open so the input survives a retry.
                                   if (!context.mounted) return;
                                   setState(() => isSubmitting = false);
-                                  _showResultDialog(context, _friendlyError(err));
+                                  _showResultDialog(
+                                      context, _friendlyError(err));
                                   return;
                                 }
                                 if (context.mounted) Navigator.pop(context);
@@ -1335,7 +1430,8 @@ class _DashboardTabState extends State<DashboardTab> {
                                   // Keep the sheet open so the input survives a retry.
                                   if (!context.mounted) return;
                                   setState(() => isSubmitting = false);
-                                  _showResultDialog(context, _friendlyError(err));
+                                  _showResultDialog(
+                                      context, _friendlyError(err));
                                   return;
                                 }
                                 if (context.mounted) Navigator.pop(context);
@@ -1355,7 +1451,8 @@ class _DashboardTabState extends State<DashboardTab> {
                               }
                             },
                       child: isSubmitting
-                          ? const CupertinoActivityIndicator(color: CupertinoColors.white)
+                          ? const CupertinoActivityIndicator(
+                              color: CupertinoColors.white)
                           : Text(encrypt ? 'Encrypt' : 'Decrypt'),
                     ),
                   ],
@@ -1459,15 +1556,16 @@ class _DashboardTabState extends State<DashboardTab> {
                                   // RPC-level error: keep sheet open so user can retry
                                   if (!context.mounted) return;
                                   setState(() => isSubmitting = false);
-                                  _showResultDialog(context, _friendlyError(err));
+                                  _showResultDialog(
+                                      context, _friendlyError(err));
                                   return;
                                 }
                                 if (context.mounted) Navigator.pop(context);
                                 final result = wallet.rpc.rpcResult(res);
-                                final msg = result is Map &&
-                                        result['tx_hash'] != null
-                                    ? 'Submitted: ${result['tx_hash']}'
-                                    : res.text;
+                                final msg =
+                                    result is Map && result['tx_hash'] != null
+                                        ? 'Submitted: ${result['tx_hash']}'
+                                        : res.text;
                                 if (parentContext.mounted) {
                                   _showResultDialog(parentContext, msg,
                                       isError: false);
@@ -1658,7 +1756,8 @@ class _DashboardTabState extends State<DashboardTab> {
                             }
                           },
                     child: isSubmitting
-                        ? const CupertinoActivityIndicator(color: CupertinoColors.white)
+                        ? const CupertinoActivityIndicator(
+                            color: CupertinoColors.white)
                         : const Text('Submit Bulk'),
                   ),
                 ],
@@ -1681,7 +1780,8 @@ class _DashboardTabState extends State<DashboardTab> {
     }
   }
 
-  void _showResultDialog(BuildContext context, String message, {bool isError = true}) {
+  void _showResultDialog(BuildContext context, String message,
+      {bool isError = true}) {
     if (isError) {
       HapticFeedback.heavyImpact();
     } else {
@@ -1694,8 +1794,12 @@ class _DashboardTabState extends State<DashboardTab> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              isError ? CupertinoIcons.xmark_circle_fill : CupertinoIcons.checkmark_circle_fill,
-              color: isError ? CupertinoColors.destructiveRed : CupertinoColors.activeGreen,
+              isError
+                  ? CupertinoIcons.xmark_circle_fill
+                  : CupertinoIcons.checkmark_circle_fill,
+              color: isError
+                  ? CupertinoColors.destructiveRed
+                  : CupertinoColors.activeGreen,
               size: 18,
             ),
             const SizedBox(width: 6),
@@ -1745,8 +1849,8 @@ class _DashboardTabState extends State<DashboardTab> {
       padding: const EdgeInsets.only(right: 8),
       minimumSize: Size.zero,
       onPressed: () async {
-        final scanned = await Navigator.of(context, rootNavigator: true)
-            .push<String>(
+        final scanned =
+            await Navigator.of(context, rootNavigator: true).push<String>(
           CupertinoPageRoute(builder: (_) => const ScannerPage()),
         );
         if (scanned != null && scanned.trim().isNotEmpty) {
@@ -2231,8 +2335,7 @@ class _TokensSheetState extends State<_TokensSheet> {
                                 'That does not look like an Octra address. Addresses start with "oct".');
                             return;
                           }
-                          final wallet =
-                              parentContext.read<WalletController>();
+                          final wallet = parentContext.read<WalletController>();
                           setState(() {
                             isSubmitting = true;
                           });
@@ -2721,132 +2824,136 @@ class _TransactionDetailsSheetState extends State<_TransactionDetailsSheet> {
       child: SafeArea(
         child: SingleChildScrollView(
           child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              height: 4,
-              width: 40,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 24),
-            if (loading)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 16),
-                child: CupertinoActivityIndicator(),
-              ),
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.1),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                icon,
-                color: color,
-                size: 40,
-              ),
-            ),
-            const SizedBox(height: 24),
-            Text(
-              title.toString(),
-              style: GoogleFonts.outfit(
-                color: Colors.white70,
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              amountLabel.toString(),
-              style: GoogleFonts.outfit(
-                color: Colors.white,
-                fontSize: 32,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: isIn
-                    ? Colors.green.withValues(alpha: 0.2)
-                    : Colors.red.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (status == 'confirmed')
-                    const Icon(Icons.check, size: 14, color: Colors.green)
-                  else
-                    const Icon(Icons.access_time,
-                        size: 14, color: Colors.orange),
-                  const SizedBox(width: 4),
-                  Text(
-                    status.toUpperCase(),
-                    style: TextStyle(
-                      color:
-                          status == 'confirmed' ? Colors.green : Colors.orange,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 32),
-            _buildDetailRow(context, 'From', displayTx['from'] ?? ''),
-            _buildDetailRow(
-                context, 'To', displayTx['to'] ?? displayTx['to_'] ?? ''),
-            _buildDetailRow(context, 'Hash', hash),
-            if (epoch != null)
-              _buildDetailRow(context, 'Epoch', epoch.toString()),
-            if (displayTx['timestamp'] != null)
-              Builder(
-                builder: (_) {
-                  final ts =
-                      double.tryParse(displayTx['timestamp'].toString()) ?? 0;
-                  if (ts > 0) {
-                    final dt = DateTime.fromMillisecondsSinceEpoch(
-                        (ts * 1000).toInt());
-                    return _buildDetailRow(
-                        context, 'Time', dt.toString().split('.')[0]);
-                  }
-                  return const SizedBox.shrink();
-                },
-              ),
-            if (displayTx['ou'] != null)
-              _buildDetailRow(context, 'Fee', '${displayTx['ou']} OU'),
-            if (displayTx['nonce'] != null)
-              _buildDetailRow(context, 'Nonce', displayTx['nonce'].toString()),
-            if (displayTx['message'] != null)
-              _buildDetailRow(
-                  context, 'Message', displayTx['message'].toString()),
-            if (hash.toString().isNotEmpty) ...[
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: CupertinoButton.filled(
-                  onPressed: () {
-                    var explorerUrl =
-                        displayTx['explorer_url']?.toString().trim() ?? '';
-                    if (explorerUrl.isEmpty) {
-                      final base =
-                          context.read<WalletController>().explorerBaseUrlSync;
-                      explorerUrl = '$base/tx.html?hash=$hash';
-                    }
-                    _openExternalUrl(explorerUrl);
-                  },
-                  child: const Text('View on Explorer'),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                height: 4,
+                width: 40,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
                 ),
               ),
+              const SizedBox(height: 24),
+              if (loading)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 16),
+                  child: CupertinoActivityIndicator(),
+                ),
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.1),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  icon,
+                  color: color,
+                  size: 40,
+                ),
+              ),
+              const SizedBox(height: 24),
+              Text(
+                title.toString(),
+                style: GoogleFonts.outfit(
+                  color: Colors.white70,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                amountLabel.toString(),
+                style: GoogleFonts.outfit(
+                  color: Colors.white,
+                  fontSize: 32,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: isIn
+                      ? Colors.green.withValues(alpha: 0.2)
+                      : Colors.red.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (status == 'confirmed')
+                      const Icon(Icons.check, size: 14, color: Colors.green)
+                    else
+                      const Icon(Icons.access_time,
+                          size: 14, color: Colors.orange),
+                    const SizedBox(width: 4),
+                    Text(
+                      status.toUpperCase(),
+                      style: TextStyle(
+                        color: status == 'confirmed'
+                            ? Colors.green
+                            : Colors.orange,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 32),
+              _buildDetailRow(context, 'From', displayTx['from'] ?? ''),
+              _buildDetailRow(
+                  context, 'To', displayTx['to'] ?? displayTx['to_'] ?? ''),
+              _buildDetailRow(context, 'Hash', hash),
+              if (epoch != null)
+                _buildDetailRow(context, 'Epoch', epoch.toString()),
+              if (displayTx['timestamp'] != null)
+                Builder(
+                  builder: (_) {
+                    final ts =
+                        double.tryParse(displayTx['timestamp'].toString()) ?? 0;
+                    if (ts > 0) {
+                      final dt = DateTime.fromMillisecondsSinceEpoch(
+                          (ts * 1000).toInt());
+                      return _buildDetailRow(
+                          context, 'Time', dt.toString().split('.')[0]);
+                    }
+                    return const SizedBox.shrink();
+                  },
+                ),
+              if (displayTx['ou'] != null)
+                _buildDetailRow(context, 'Fee', '${displayTx['ou']} OU'),
+              if (displayTx['nonce'] != null)
+                _buildDetailRow(
+                    context, 'Nonce', displayTx['nonce'].toString()),
+              if (displayTx['message'] != null)
+                _buildDetailRow(
+                    context, 'Message', displayTx['message'].toString()),
+              if (hash.toString().isNotEmpty) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: CupertinoButton.filled(
+                    onPressed: () {
+                      var explorerUrl =
+                          displayTx['explorer_url']?.toString().trim() ?? '';
+                      if (explorerUrl.isEmpty) {
+                        final base = context
+                            .read<WalletController>()
+                            .explorerBaseUrlSync;
+                        explorerUrl = '$base/tx.html?hash=$hash';
+                      }
+                      _openExternalUrl(explorerUrl);
+                    },
+                    child: const Text('View on Explorer'),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 20),
             ],
-            const SizedBox(height: 20),
-          ],
-        ),
+          ),
         ),
       ),
     );
@@ -2934,9 +3041,12 @@ class HistoryTab extends StatelessWidget {
               await walletCtrl.refresh();
             },
           ),
-          if (walletCtrl.isLoading)
-            const SliverFillRemaining(
-              child: Center(child: CupertinoActivityIndicator()),
+          if (walletCtrl.isLoading && visibleHistory.isEmpty)
+            SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, index) => const _SkeletonTxRow(),
+                childCount: 6,
+              ),
             )
           else if (visibleHistory.isEmpty)
             const SliverFillRemaining(
@@ -2951,7 +3061,10 @@ class HistoryTab extends StatelessWidget {
               delegate: SliverChildBuilderDelegate(
                 (context, index) {
                   final tx = visibleHistory[index];
-                  return _buildTransactionRow(context, tx);
+                  return _buildTransactionRow(context, tx)
+                      .animate(delay: ((index > 8 ? 8 : index) * 50).ms)
+                      .fadeIn(duration: 280.ms)
+                      .slideY(begin: 0.05, curve: Curves.easeOut);
                 },
                 childCount: visibleHistory.length,
               ),
@@ -2963,12 +3076,58 @@ class HistoryTab extends StatelessWidget {
   }
 }
 
+class _SkeletonTxRow extends StatelessWidget {
+  const _SkeletonTxRow();
+
+  @override
+  Widget build(BuildContext context) {
+    Widget bar(double width, double height) => Container(
+          width: width,
+          height: height,
+          decoration: BoxDecoration(
+            color: const Color(0xFF2C2C2E),
+            borderRadius: BorderRadius.circular(height / 2),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: const BoxDecoration(
+              color: Color(0xFF2C2C2E),
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                bar(140, 13),
+                const SizedBox(height: 8),
+                bar(90, 11),
+              ],
+            ),
+          ),
+          bar(56, 14),
+        ],
+      ),
+    )
+        .animate(onPlay: (c) => c.repeat())
+        .shimmer(duration: 1400.ms, color: const Color(0xFF48484A));
+  }
+}
+
 class _ActionButton extends StatefulWidget {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
 
-  const _ActionButton({required this.icon, required this.label, required this.onTap});
+  const _ActionButton(
+      {required this.icon, required this.label, required this.onTap});
 
   @override
   State<_ActionButton> createState() => _ActionButtonState();

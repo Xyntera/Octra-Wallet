@@ -6,14 +6,14 @@ on:
     paths-ignore:
       - "landing/**"
       - "docs/**"
-      - "*.md"
+      - "**.md"
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/pull_request_template.md"
   pull_request:
     paths-ignore:
       - "landing/**"
       - "docs/**"
-      - "*.md"
+      - "**.md"
   workflow_dispatch:
 
 permissions:

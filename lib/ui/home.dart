@@ -24,6 +24,7 @@ import '../wallet.dart';
 import 'wallet_setup.dart';
 import 'pin_screen.dart';
 import 'portfolio.dart';
+import 'exchange.dart';
 import 'scanner.dart';
 
 const int _octMicro = 1000000;
@@ -251,6 +252,10 @@ class HomeTabScaffold extends StatelessWidget {
                 label: 'Home',
               ),
               BottomNavigationBarItem(
+                icon: Icon(CupertinoIcons.arrow_2_circlepath),
+                label: 'Exchange',
+              ),
+              BottomNavigationBarItem(
                 icon: Icon(CupertinoIcons.chart_bar_alt_fill),
                 label: 'Portfolio',
               ),
@@ -265,8 +270,10 @@ class HomeTabScaffold extends StatelessWidget {
               case 0:
                 return const DashboardTab();
               case 1:
-                return const PortfolioTab();
+                return const ExchangeTab();
               case 2:
+                return const PortfolioTab();
+              case 3:
                 return const HistoryTab();
               default:
                 return const DashboardTab();
@@ -1018,8 +1025,9 @@ class _DashboardTabState extends State<DashboardTab> {
       context: context,
       builder: (context) {
         final walletCount = walletCtrl.wallets.length;
+        final canDerive = walletCtrl.currentWallet?.mnemonic?.isNotEmpty ?? false;
         final maxHeight = MediaQuery.of(context).size.height * 0.6;
-        final contentHeight = 88.0 + (walletCount + 1) * 64.0;
+        final contentHeight = 88.0 + (walletCount + 2) * 64.0;
         final sheetHeight = contentHeight.clamp(220.0, maxHeight);
         return Container(
           height: sheetHeight,
@@ -1039,8 +1047,23 @@ class _DashboardTabState extends State<DashboardTab> {
               const SizedBox(height: 16),
               Expanded(
               child: ListView.builder(
-                itemCount: walletCtrl.wallets.length + 1,
+                itemCount: walletCtrl.wallets.length + (canDerive ? 2 : 1),
                 itemBuilder: (ctx, idx) {
+                  if (idx == walletCtrl.wallets.length + 1) {
+                    return CupertinoButton(
+                      onPressed: () async {
+                        Navigator.pop(context);
+                        await walletCtrl.deriveNextAccount();
+                      },
+                      child: const Row(
+                        children: [
+                          Icon(CupertinoIcons.person_add),
+                          SizedBox(width: 8),
+                          Text('Add Derived Account (HD)'),
+                        ],
+                      ),
+                    );
+                  }
                   if (idx == walletCtrl.wallets.length) {
                     return CupertinoButton(
                       onPressed: () {
@@ -1134,6 +1157,7 @@ class _DashboardTabState extends State<DashboardTab> {
     final addressController = TextEditingController();
     final amountController = TextEditingController();
     final messageController = TextEditingController();
+    final contacts = context.read<WalletController>().contacts;
     var isSubmitting = false;
 
     showCupertinoModalPopup(
@@ -1160,6 +1184,31 @@ class _DashboardTabState extends State<DashboardTab> {
                       'Recipient Octra address',
                       suffix: _scanSuffix(context, addressController),
                     ),
+                    if (contacts.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final contact in contacts)
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 6),
+                              color: const Color(0xFF2C2C2E),
+                              borderRadius: BorderRadius.circular(16),
+                              onPressed: () {
+                                addressController.text =
+                                    contact['address'] ?? '';
+                              },
+                              child: Text(
+                                contact['name'] ?? '',
+                                style: GoogleFonts.outfit(
+                                    color: Colors.white, fontSize: 13),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     _walletTextField(
                       amountController,

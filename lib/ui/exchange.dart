@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart'
     show Alignment, BorderRadius, BoxDecoration, Colors, LinearGradient;
 import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
@@ -94,9 +95,30 @@ class _ExchangeTabState extends State<ExchangeTab> {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  if (_segment == 0) const _SwapCard(),
-                  if (_segment == 1) const _BridgeCard(),
-                  if (_segment == 2) const _ContactsCard(),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 280),
+                    switchInCurve: Curves.easeOut,
+                    switchOutCurve: Curves.easeIn,
+                    transitionBuilder: (child, animation) => FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0, 0.03),
+                          end: Offset.zero,
+                        ).animate(animation),
+                        child: child,
+                      ),
+                    ),
+                    child: KeyedSubtree(
+                      key: ValueKey(_segment),
+                      child: _segment == 0
+                          ? const _SwapCard()
+                          : _segment == 1
+                              ? const _BridgeCard()
+                              : const _ContactsCard(),
+                    ),
+                  ).animate().fadeIn(duration: 300.ms).slideY(
+                      begin: 0.03, curve: Curves.easeOut),
                   const SizedBox(height: 40),
                 ],
               ),
@@ -295,13 +317,24 @@ class _SwapCardState extends State<_SwapCard> {
         child: CupertinoButton(
           padding: EdgeInsets.zero,
           onPressed: () => setState(() => _octToToken = !_octToToken),
-          child: const Icon(CupertinoIcons.arrow_up_arrow_down, size: 22),
+          child: AnimatedRotation(
+            turns: _octToToken ? 0 : 0.5,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeInOut,
+            child: const Icon(CupertinoIcons.arrow_up_arrow_down, size: 22),
+          ),
         ),
       ),
-      Text(
-        'You receive ≈ ${_fmtRaw(quote.toString(), 6)} $outSymbol',
-        style: _valueStyle,
-        textAlign: TextAlign.center,
+      AnimatedSwitcher(
+        duration: const Duration(milliseconds: 200),
+        transitionBuilder: (child, animation) =>
+            FadeTransition(opacity: animation, child: child),
+        child: Text(
+          'You receive ≈ ${_fmtRaw(quote.toString(), 6)} $outSymbol',
+          key: ValueKey('${quote}_$outSymbol'),
+          style: _valueStyle,
+          textAlign: TextAlign.center,
+        ),
       ),
       const SizedBox(height: 16),
       CupertinoButton.filled(
@@ -493,16 +526,26 @@ class _BridgeCardState extends State<_BridgeCard> {
                           .withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: Text(
-                      entry['status']?.toString() ?? 'locked',
-                      style: GoogleFonts.outfit(
-                        color: entry['status'] == 'claimable'
-                            ? const Color(0xFF32D74B)
-                            : const Color(0xFFFF9F0A),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                    child: entry['status'] == 'claimable'
+                        ? Text(
+                            entry['status']?.toString() ?? 'locked',
+                            style: GoogleFonts.outfit(
+                              color: const Color(0xFF32D74B),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          )
+                        : Text(
+                            entry['status']?.toString() ?? 'locked',
+                            style: GoogleFonts.outfit(
+                              color: const Color(0xFFFF9F0A),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          )
+                            .animate(
+                                onPlay: (c) => c.repeat(reverse: true))
+                            .fadeIn(begin: 0.45, duration: 900.ms),
                   ),
                 ],
               ),

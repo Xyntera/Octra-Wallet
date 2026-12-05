@@ -1,10 +1,16 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2023-2026 Octra Labs <dev@octra.org>
+
 #pragma once
 
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
+#include <array>
 #include <stdexcept>
+#include <new>
 
 namespace pvac {
 namespace compress {
@@ -17,21 +23,20 @@ struct AdaptiveState {
     const int n_states;
     int prev;
     uint32_t* ctx;
-    static int rate_table[256];
-    static bool rate_init;
+    inline static constexpr auto rate_table = [] {
+        std::array<int, 256> rates{};
+        for (size_t i = 0; i < rates.size(); ++i)
+            rates[i] = 32768 / (i + i + 3);
+        return rates;
+    }();
 
     AdaptiveState(int n = 256) : n_states(n), prev(0) {
         ctx = (uint32_t*)calloc(n_states, sizeof(uint32_t));
-        if (!ctx) throw std::runtime_error("pvac_compress: alloc failed");
+        if (!ctx) throw std::bad_alloc();
         for (int i = 0; i < n_states; ++i) {
             uint32_t w = (i & 1) * 2 + (i & 2) + (i >> 2 & 1) + (i >> 3 & 1)
                        + (i >> 4 & 1) + (i >> 5 & 1) + (i >> 6 & 1) + (i >> 7 & 1) + 3;
             ctx[i] = w << 28 | 6;
-        }
-        if (!rate_init) {
-            for (int i = 0; i < 256; ++i)
-                rate_table[i] = 32768 / (i + i + 3);
-            rate_init = true;
         }
     }
 
@@ -51,9 +56,6 @@ struct AdaptiveState {
         }
     }
 };
-
-bool AdaptiveState::rate_init = false;
-int AdaptiveState::rate_table[256] = {0};
 
 struct Predictor {
     int prev;
@@ -190,27 +192,55 @@ inline std::vector<uint8_t> pack(const std::vector<uint8_t>& raw) {
     return pack(raw.data(), raw.size());
 }
 
-inline std::vector<uint8_t> unpack(const uint8_t* data, size_t len) {
-    if (len < 5 || data[0] != PVAC_COMPRESSED_TAG)
-        throw std::runtime_error("pvac_compress: bad header");
+inline bool unpack_checked(
+    const uint8_t* data,
+    size_t len,
+    std::vector<uint8_t>& out,
+    std::string& error) {
+    if (len < 5 || data[0] != PVAC_COMPRESSED_TAG) {
+        error = "pvac_compress: bad header";
+        return false;
+    }
     uint32_t orig_sz = (uint32_t)data[1] << 24
                      | (uint32_t)data[2] << 16
                      | (uint32_t)data[3] << 8
                      | (uint32_t)data[4];
-    if (orig_sz > 64 * 1024 * 1024)
-        throw std::runtime_error("pvac_compress: size exceeds 64MB limit");
+    if (orig_sz > 32 * 1024 * 1024) {
+        error = "pvac_compress: size exceeds 32MB limit";
+        return false;
+    }
+    const size_t payload_len = len - 5;
+    if (
+        orig_sz > 0
+        && (payload_len == 0 || payload_len < (orig_sz + 63) / 64)) {
+        error = "pvac_compress: expansion ratio rejected";
+        return false;
+    }
 
-    detail::RangeDecoder dec(data + 5, len - 5);
-    std::vector<uint8_t> out;
+    detail::RangeDecoder dec(data + 5, payload_len);
+    out.clear();
     out.reserve(orig_sz);
     int b;
     while ((b = dec.decode_byte_or_eof()) >= 0) {
-        if (out.size() >= orig_sz)
-            throw std::runtime_error("pvac_compress: output exceeds declared size");
+        if (out.size() >= orig_sz) {
+            error = "pvac_compress: output exceeds declared size";
+            return false;
+        }
         out.push_back((uint8_t)b);
     }
-    if (out.size() != orig_sz)
-        throw std::runtime_error("pvac_compress: size mismatch");
+    if (out.size() != orig_sz) {
+        error = "pvac_compress: size mismatch";
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
+inline std::vector<uint8_t> unpack(const uint8_t* data, size_t len) {
+    std::vector<uint8_t> out;
+    std::string error;
+    if (!unpack_checked(data, len, out, error))
+        throw std::runtime_error(error);
     return out;
 }
 

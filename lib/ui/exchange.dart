@@ -43,8 +43,8 @@ class _ExchangeTabState extends State<ExchangeTab> {
       child: CustomScrollView(
         slivers: [
           CupertinoSliverNavigationBar(
-            largeTitle:
-                Text('Exchange', style: GoogleFonts.outfit(color: Colors.white)),
+            largeTitle: Text('Exchange',
+                style: GoogleFonts.outfit(color: Colors.white)),
             backgroundColor: const Color(0xCC1C1C1E),
             trailing: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -117,8 +117,10 @@ class _ExchangeTabState extends State<ExchangeTab> {
                               ? const _BridgeCard()
                               : const _ContactsCard(),
                     ),
-                  ).animate().fadeIn(duration: 300.ms).slideY(
-                      begin: 0.03, curve: Curves.easeOut),
+                  )
+                      .animate()
+                      .fadeIn(duration: 300.ms)
+                      .slideY(begin: 0.03, curve: Curves.easeOut),
                   const SizedBox(height: 40),
                 ],
               ),
@@ -196,8 +198,9 @@ String _fmtRaw(String raw, int decimals) {
   final whole = value ~/ divisor;
   var fraction = (value % divisor).toString().padLeft(decimals, '0');
   fraction = fraction.replaceFirst(RegExp(r'0+$'), '');
-  final wholeText = whole.toString().replaceAllMapped(
-      RegExp(r'(\d)(?=(\d{3})+(?!\d))'), (m) => '${m[1]},');
+  final wholeText = whole
+      .toString()
+      .replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+(?!\d))'), (m) => '${m[1]},');
   final text = fraction.isEmpty ? wholeText : '$wholeText.$fraction';
   return negative ? '-$text' : text;
 }
@@ -225,8 +228,8 @@ Widget _card({required List<Widget> children}) {
   );
 }
 
-TextStyle get _labelStyle => GoogleFonts.outfit(
-    color: CupertinoColors.systemGrey, fontSize: 13);
+TextStyle get _labelStyle =>
+    GoogleFonts.outfit(color: CupertinoColors.systemGrey, fontSize: 13);
 
 TextStyle get _valueStyle => GoogleFonts.outfit(
     color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600);
@@ -293,8 +296,8 @@ class _SwapCardState extends State<_SwapCard> {
         Text(
           'The swap pool from the official client lives on devnet. Switch '
           'to devnet in Settings to trade — mainnet funds are never used here.',
-          style: GoogleFonts.outfit(
-              color: const Color(0xFFFF9F0A), fontSize: 13),
+          style:
+              GoogleFonts.outfit(color: const Color(0xFFFF9F0A), fontSize: 13),
         ),
       ],
       const SizedBox(height: 16),
@@ -304,8 +307,7 @@ class _SwapCardState extends State<_SwapCard> {
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         padding: const EdgeInsets.all(14),
         style: GoogleFonts.outfit(color: Colors.white, fontSize: 17),
-        placeholderStyle:
-            GoogleFonts.outfit(color: CupertinoColors.systemGrey),
+        placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
         decoration: BoxDecoration(
           color: const Color(0xFF2C2C2E),
           borderRadius: BorderRadius.circular(12),
@@ -345,6 +347,7 @@ class _SwapCardState extends State<_SwapCard> {
                     'Swap ${_amount.text} $inSymbol for $outSymbol?')) {
                   return;
                 }
+                HapticFeedback.mediumImpact();
                 setState(() => _busy = true);
                 final res = _octToToken
                     ? await ctrl.swapOctToToken(_amount.text.trim())
@@ -424,8 +427,8 @@ class _BridgeCardState extends State<_BridgeCard> {
         Text(
           'The bridge vault lives on mainnet. Switch to mainnet in Settings '
           'to bridge — devnet OCT has no Ethereum value.',
-          style: GoogleFonts.outfit(
-              color: const Color(0xFFFF9F0A), fontSize: 13),
+          style:
+              GoogleFonts.outfit(color: const Color(0xFFFF9F0A), fontSize: 13),
         ),
       ],
       const SizedBox(height: 16),
@@ -434,8 +437,7 @@ class _BridgeCardState extends State<_BridgeCard> {
         placeholder: 'Ethereum address (0x…)',
         padding: const EdgeInsets.all(14),
         style: GoogleFonts.outfit(color: Colors.white, fontSize: 15),
-        placeholderStyle:
-            GoogleFonts.outfit(color: CupertinoColors.systemGrey),
+        placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
         decoration: BoxDecoration(
           color: const Color(0xFF2C2C2E),
           borderRadius: BorderRadius.circular(12),
@@ -448,8 +450,7 @@ class _BridgeCardState extends State<_BridgeCard> {
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         padding: const EdgeInsets.all(14),
         style: GoogleFonts.outfit(color: Colors.white, fontSize: 17),
-        placeholderStyle:
-            GoogleFonts.outfit(color: CupertinoColors.systemGrey),
+        placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
         decoration: BoxDecoration(
           color: const Color(0xFF2C2C2E),
           borderRadius: BorderRadius.circular(12),
@@ -464,6 +465,7 @@ class _BridgeCardState extends State<_BridgeCard> {
                     'Lock ${_amount.text} OCT for ${_recipient.text.trim()} on Ethereum?')) {
                   return;
                 }
+                HapticFeedback.mediumImpact();
                 setState(() => _busy = true);
                 final res = await ctrl.bridgeLockToEth(
                     _recipient.text.trim(), _amount.text.trim());
@@ -500,7 +502,7 @@ class _BridgeCardState extends State<_BridgeCard> {
       ),
       if (ctrl.bridgeHistory.isEmpty)
         Text('No bridge activity yet.', style: _labelStyle),
-      for (final entry in ctrl.bridgeHistory) ...[
+      for (final (i, entry) in ctrl.bridgeHistory.indexed) ...[
         const SizedBox(height: 10),
         Container(
           padding: const EdgeInsets.all(12),
@@ -513,7 +515,8 @@ class _BridgeCardState extends State<_BridgeCard> {
             children: [
               Row(
                 children: [
-                  Text('${_fmtRaw(entry['amount_raw']?.toString() ?? '0', 6)} OCT',
+                  Text(
+                      '${_fmtRaw(entry['amount_raw']?.toString() ?? '0', 6)} OCT',
                       style: _valueStyle),
                   const Spacer(),
                   Container(
@@ -543,8 +546,7 @@ class _BridgeCardState extends State<_BridgeCard> {
                               fontWeight: FontWeight.w600,
                             ),
                           )
-                            .animate(
-                                onPlay: (c) => c.repeat(reverse: true))
+                            .animate(onPlay: (c) => c.repeat(reverse: true))
                             .fadeIn(begin: 0.45, duration: 900.ms),
                   ),
                 ],
@@ -567,7 +569,10 @@ class _BridgeCardState extends State<_BridgeCard> {
               ),
             ],
           ),
-        ),
+        )
+            .animate(delay: (i * 60).ms)
+            .fadeIn(duration: 300.ms)
+            .slideY(begin: 0.05, curve: Curves.easeOut),
       ],
     ]);
   }
@@ -609,8 +614,7 @@ class _ContactsCardState extends State<_ContactsCard> {
         placeholder: 'Name',
         padding: const EdgeInsets.all(14),
         style: GoogleFonts.outfit(color: Colors.white, fontSize: 16),
-        placeholderStyle:
-            GoogleFonts.outfit(color: CupertinoColors.systemGrey),
+        placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
         decoration: BoxDecoration(
           color: const Color(0xFF2C2C2E),
           borderRadius: BorderRadius.circular(12),
@@ -622,8 +626,7 @@ class _ContactsCardState extends State<_ContactsCard> {
         placeholder: 'Octra address (oct…)',
         padding: const EdgeInsets.all(14),
         style: GoogleFonts.outfit(color: Colors.white, fontSize: 15),
-        placeholderStyle:
-            GoogleFonts.outfit(color: CupertinoColors.systemGrey),
+        placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
         decoration: BoxDecoration(
           color: const Color(0xFF2C2C2E),
           borderRadius: BorderRadius.circular(12),

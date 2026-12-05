@@ -2,6 +2,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart'
     show Colors, LinearGradient, Alignment, BoxDecoration, BorderRadius;
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
@@ -34,8 +35,8 @@ class _PortfolioTabState extends State<PortfolioTab> {
       child: CustomScrollView(
         slivers: [
           CupertinoSliverNavigationBar(
-            largeTitle:
-                Text('Portfolio', style: GoogleFonts.outfit(color: Colors.white)),
+            largeTitle: Text('Portfolio',
+                style: GoogleFonts.outfit(color: Colors.white)),
             backgroundColor: const Color(0xCC1C1C1E),
             trailing: CupertinoButton(
               padding: EdgeInsets.zero,
@@ -91,12 +92,16 @@ class _TotalValueCard extends StatelessWidget {
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         gradient: LinearGradient(
-          colors: [const Color(0xFF0A84FF).withValues(alpha: 0.25), Colors.transparent],
+          colors: [
+            const Color(0xFF0A84FF).withValues(alpha: 0.25),
+            Colors.transparent
+          ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFF0A84FF).withValues(alpha: 0.3)),
+        border:
+            Border.all(color: const Color(0xFF0A84FF).withValues(alpha: 0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -105,16 +110,37 @@ class _TotalValueCard extends StatelessWidget {
               style: GoogleFonts.outfit(
                   color: CupertinoColors.systemGrey, fontSize: 14)),
           const SizedBox(height: 8),
-          Text(
-            ctrl.octPrice == 0.0 ? '—' : '\$${_fmtUsd(usd)}',
-            style: GoogleFonts.outfit(
-                color: Colors.white, fontSize: 36, fontWeight: FontWeight.bold),
-          ),
+          if (ctrl.octPrice == 0.0)
+            Text(
+              '—',
+              style: GoogleFonts.outfit(
+                  color: Colors.white,
+                  fontSize: 36,
+                  fontWeight: FontWeight.bold),
+            )
+          else
+            TweenAnimationBuilder<double>(
+              tween: Tween(end: usd),
+              duration: const Duration(milliseconds: 700),
+              curve: Curves.easeOutCubic,
+              builder: (context, value, _) => Text(
+                '\$${_fmtUsd(value)}',
+                style: GoogleFonts.outfit(
+                    color: Colors.white,
+                    fontSize: 36,
+                    fontWeight: FontWeight.bold),
+              ),
+            ),
           const SizedBox(height: 4),
-          Text(
-            '${_fmtOct(oct)} OCT',
-            style: GoogleFonts.outfit(
-                color: CupertinoColors.systemGrey, fontSize: 15),
+          TweenAnimationBuilder<double>(
+            tween: Tween(end: oct),
+            duration: const Duration(milliseconds: 700),
+            curve: Curves.easeOutCubic,
+            builder: (context, value, _) => Text(
+              '${_fmtOct(value)} OCT',
+              style: GoogleFonts.outfit(
+                  color: CupertinoColors.systemGrey, fontSize: 15),
+            ),
           ),
           const SizedBox(height: 16),
           Row(
@@ -132,7 +158,9 @@ class _TotalValueCard extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      up ? CupertinoIcons.arrow_up_right : CupertinoIcons.arrow_down_right,
+                      up
+                          ? CupertinoIcons.arrow_up_right
+                          : CupertinoIcons.arrow_down_right,
                       color: up
                           ? CupertinoColors.activeGreen
                           : CupertinoColors.destructiveRed,
@@ -216,7 +244,14 @@ class _PriceChartCardState extends State<_PriceChartCard> {
           SizedBox(
             height: 160,
             child: loading && !hasData
-                ? const Center(child: CupertinoActivityIndicator())
+                ? Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF2C2C2E),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  )
+                    .animate(onPlay: (c) => c.repeat())
+                    .shimmer(duration: 1400.ms, color: const Color(0xFF48484A))
                 : !hasData
                     ? Center(
                         child: Text('No price data',
@@ -245,14 +280,18 @@ class _PriceChartCardState extends State<_PriceChartCard> {
         gridData: const FlGridData(show: false),
         borderData: FlBorderData(show: false),
         titlesData: FlTitlesData(
-          leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-          rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-          topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          leftTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          rightTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          topTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
           bottomTitles: AxisTitles(
             sideTitles: SideTitles(
               showTitles: true,
               reservedSize: 24,
-              interval: (history.length / 7).ceilToDouble().clamp(1, double.infinity),
+              interval:
+                  (history.length / 7).ceilToDouble().clamp(1, double.infinity),
               getTitlesWidget: (val, meta) {
                 final idx = val.toInt();
                 if (idx < 0 || idx >= history.length) return const SizedBox();
@@ -270,8 +309,7 @@ class _PriceChartCardState extends State<_PriceChartCard> {
         lineTouchData: LineTouchData(
           touchCallback: (event, response) {
             setState(() {
-              _touchedIndex =
-                  response?.lineBarSpots?.firstOrNull?.spotIndex;
+              _touchedIndex = response?.lineBarSpots?.firstOrNull?.spotIndex;
             });
           },
           touchTooltipData: LineTouchTooltipData(
@@ -328,7 +366,8 @@ class _WalletBreakdownList extends StatelessWidget {
             style: GoogleFonts.outfit(
                 color: CupertinoColors.systemGrey, fontSize: 14)),
         const SizedBox(height: 12),
-        ...ctrl.wallets.map((w) {
+        ...ctrl.wallets.asMap().entries.map((e) {
+          final w = e.value;
           final oct = ctrl.walletPublicBalances[w.address] ??
               (ctrl.currentWallet?.address == w.address
                   ? ctrl.publicBalance
@@ -404,7 +443,10 @@ class _WalletBreakdownList extends StatelessWidget {
                 ),
               ],
             ),
-          );
+          )
+              .animate(delay: (e.key * 70).ms)
+              .fadeIn(duration: 300.ms)
+              .slideY(begin: 0.05, curve: Curves.easeOut);
         }),
       ],
     );
@@ -415,8 +457,9 @@ class _WalletBreakdownList extends StatelessWidget {
 
 String _fmtUsd(double v) {
   if (v >= 1000) {
-    return v.toStringAsFixed(2).replaceAllMapped(
-        RegExp(r'(\d)(?=(\d{3})+\.)'), (m) => '${m[1]},');
+    return v
+        .toStringAsFixed(2)
+        .replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+\.)'), (m) => '${m[1]},');
   }
   return v.toStringAsFixed(2);
 }

@@ -811,7 +811,7 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
                 _buildField(
                   label: 'RPC URL',
                   placeholder: _selectedProfile == 'devnet'
-                      ? 'https://devnet.octra.com'
+                      ? 'https://devnet.octrascan.io'
                       : 'https://octra.network',
                   controller: _rpcController,
                   helper:

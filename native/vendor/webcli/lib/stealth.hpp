@@ -1,35 +1,12 @@
-/*
-    This file is part of Octra Wallet (webcli).
-
-    Octra Wallet is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 2 of the License, or
-    (at your option) any later version.
-
-    Octra Wallet is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with Octra Wallet.  If not, see <http://www.gnu.org/licenses/>.
-
-    This program is released under the GPL with the additional exemption
-    that compiling, linking, and/or using OpenSSL is allowed.
-    You are free to remove this exemption from derived works.
-
-    Copyright 2025-2026 Octra Labs
-              2025-2026 David A.
-              2025-2026 Alex T.
-              2025-2026 Vadim S.
-              2025-2026 Julia L.
-*/
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2023-2026 Octra Labs <dev@octra.org>
 
 #pragma once
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <array>
+#include <stdexcept>
 #include <vector>
 #include <optional>
 #include <openssl/evp.h>
@@ -44,7 +21,12 @@ namespace octra {
 inline std::array<uint8_t, 32> ecdh_shared_secret(const uint8_t our_sk[32],
                                                    const uint8_t their_pub[32]) {
     uint8_t raw[32];
-    crypto_scalarmult(raw, our_sk, their_pub);
+    if (crypto_scalarmult(raw, our_sk, their_pub) != 0)
+        throw std::runtime_error("x25519 key exchange failed");
+    uint8_t any = 0;
+    for (size_t i = 0; i < 32; ++i) any |= raw[i];
+    if (any == 0)
+        throw std::runtime_error("x25519 low-order public key rejected");
     return sha256(raw, 32);
 }
 
@@ -154,4 +136,4 @@ inline void derive_view_keypair(const uint8_t ed_sk[64],
     crypto_scalarmult_base(x_pk, x_sk);
 }
 
-} // namespace octra
+}

@@ -37,6 +37,11 @@ device through native libraries packaged in the app, not through a server.
 * **Privacy Operations**: Register PVAC key, encrypt, decrypt, stealth send, scan, and claim with native PVAC.
 * **Tokens**: Discover token contracts, import a token by address, delete imported tokens, and send token transfers.
 * **Dynamic Fees**: Uses fee recommendations per operation type before submitting transactions.
+* **Swap (v1.3.0)**: OCT ⇄ tUSD on the official devnet AMM pool, with live reserves and quote estimates (Exchange tab, devnet only).
+* **Bridge (v1.3.0)**: Lock OCT for wOCT on Ethereum mainnet, with persistent history and bridge-header claim tracking.
+* **HD Derived Accounts (v1.3.0)**: Derive additional accounts from the same seed phrase.
+* **Address Book (v1.3.0)**: Saved contacts with one-tap quick picks in Public Send.
+* **Upstream-Synced PVAC (v1.3.0)**: Native core synced with official octra-labs/webcli (Nov 2026), including its PVAC security fixes; scanned stealth claims persist across network and wallet switches, and read RPCs retry transient failures.
 * **Refresh Support**: Pull to refresh for latest network state.
 
 ### 📊 Portfolio (v1.0.2+)

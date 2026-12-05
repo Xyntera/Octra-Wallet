@@ -42,6 +42,56 @@ class WalletController extends ChangeNotifier {
 
   bool _biometricEnabledCache = false;
   bool get biometricEnabledSync => _biometricEnabledCache;
+
+  /// Last selected wallet address (public data, safe to show on the lock
+  /// screen before unlock).
+  String? _lastWalletAddressCache;
+  String? get lastWalletAddressSync => _lastWalletAddressCache;
+
+  /// Auto-lock delay in seconds: 0 = lock as soon as the app returns from
+  /// the background, -1 = never. Default 60.
+  int _autoLockSecondsCache = 60;
+  int get autoLockSecondsSync => _autoLockSecondsCache;
+
+  Future<void> setAutoLockSeconds(int seconds) async {
+    _autoLockSecondsCache = seconds;
+    await _storage.write(key: 'auto_lock_seconds', value: '$seconds');
+    notifyListeners();
+  }
+
+  /// Factory reset: erases every locally stored secret and setting and
+  /// returns the controller to a fresh-install state. Backs the lock
+  /// screen's "restore with seed phrase" recovery path.
+  Future<void> wipeAllData() async {
+    await _storage.deleteAll();
+    wallets = [];
+    currentWallet = null;
+    _hasPinCache = false;
+    _securityEnabledCache = false;
+    _vaultEncryptedCache = false;
+    _vaultUnlockedCache = false;
+    _vaultModeCache = null;
+    _vaultBlobCache = null;
+    _vaultSaltCache = null;
+    _vaultKeyCache = null;
+    _biometricEnabledCache = false;
+    _lastWalletAddressCache = null;
+    _autoLockSecondsCache = 60;
+    _networkProfileCache = 'mainnet';
+    _mainnetRpcBaseUrlCache = _mainnetRpcUrl;
+    _mainnetExplorerBaseUrlCache = _mainnetExplorerUrl;
+    _devnetRpcBaseUrlCache = _devnetRpcUrl;
+    _devnetExplorerBaseUrlCache = _devnetExplorerUrl;
+    nonce = 0;
+    publicBalance = 0.0;
+    encryptedBalance = 0.0;
+    encryptedRaw = 0;
+    pendingPrivateTransfers = [];
+    history = [];
+    tokens = [];
+    notifyListeners();
+  }
+
   bool get hasStoredVaultSync =>
       _vaultEncryptedCache || _vaultBlobCache != null;
   bool get vaultProtectedByPinSync =>
@@ -217,6 +267,9 @@ class WalletController extends ChangeNotifier {
     _securityEnabledCache = _hasPinCache;
     _biometricEnabledCache =
         (await _storage.read(key: 'biometric_enabled')) == 'true';
+    _lastWalletAddressCache = await _storage.read(key: 'last_selected_wallet');
+    _autoLockSecondsCache =
+        int.tryParse(await _storage.read(key: 'auto_lock_seconds') ?? '') ?? 60;
     _networkProfileCache =
         (await networkFuture) == 'devnet' ? 'devnet' : 'mainnet';
     final rawStoredMainnetRpc = (await mainnetRpcFuture)?.trim();
@@ -684,6 +737,7 @@ class WalletController extends ChangeNotifier {
       } else {
         currentWallet = wallets.first;
       }
+      _lastWalletAddressCache = currentWallet?.address;
     }
     notifyListeners();
     return true;

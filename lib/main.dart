@@ -37,9 +37,6 @@ class OctraWalletApp extends StatefulWidget {
 
 class _OctraWalletAppState extends State<OctraWalletApp>
     with WidgetsBindingObserver {
-  /// How long the app may stay in the background before the vault re-locks.
-  static const Duration _autoLockAfter = Duration(seconds: 60);
-
   DateTime? _backgroundedAt;
   bool _relockShowing = false;
 
@@ -60,14 +57,19 @@ class _OctraWalletAppState extends State<OctraWalletApp>
     final wallet = context.read<WalletController>();
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
-      if (wallet.vaultUnlockedSync && wallet.hasPinSync) {
+      if (wallet.vaultUnlockedSync &&
+          wallet.hasPinSync &&
+          wallet.autoLockSecondsSync >= 0) {
         _backgroundedAt ??= DateTime.now();
       }
     } else if (state == AppLifecycleState.resumed) {
       final backgroundedAt = _backgroundedAt;
       _backgroundedAt = null;
+      final timeout = wallet.autoLockSecondsSync;
       if (backgroundedAt != null &&
-          DateTime.now().difference(backgroundedAt) > _autoLockAfter &&
+          timeout >= 0 &&
+          DateTime.now().difference(backgroundedAt) >=
+              Duration(seconds: timeout) &&
           wallet.vaultUnlockedSync &&
           wallet.hasPinSync &&
           !_relockShowing) {
@@ -90,7 +92,7 @@ class _OctraWalletAppState extends State<OctraWalletApp>
     final success = await navigator.push<bool>(
       CupertinoPageRoute(
         fullscreenDialog: true,
-        builder: (_) => const PinScreen(isChecking: true),
+        builder: (_) => const PinScreen(isChecking: true, allowRecovery: true),
       ),
     );
     if (success == true && !wallet.hasWallet) {
@@ -181,7 +183,8 @@ class _StartupCheckState extends State<StartupCheck> {
         final bool? success = await navigator.push<bool>(
           CupertinoPageRoute(
               fullscreenDialog: true,
-              builder: (_) => const PinScreen(isChecking: true)),
+              builder: (_) =>
+                  const PinScreen(isChecking: true, allowRecovery: true)),
         );
         if (success == true) break;
         await _waitForRetry();

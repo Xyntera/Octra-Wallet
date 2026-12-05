@@ -9,15 +9,22 @@ import 'package:local_auth/local_auth.dart';
 import 'package:provider/provider.dart';
 
 import '../wallet.dart';
+import 'wallet_setup.dart';
 
 class PinScreen extends StatefulWidget {
   final bool isSettingPin;
   final bool isChecking;
 
+  /// Shows the "Forgot PIN? Restore with seed phrase" recovery action.
+  /// Only for true lock-screen contexts (startup, auto-lock, Lock Now) —
+  /// never for sensitive-action confirmations inside the app.
+  final bool allowRecovery;
+
   const PinScreen({
     super.key,
     this.isSettingPin = false,
     this.isChecking = false,
+    this.allowRecovery = false,
   });
 
   @override
@@ -186,6 +193,47 @@ class _PinScreenState extends State<PinScreen> {
     }
   }
 
+  /// Recovery path for a forgotten PIN: after a destructive-action
+  /// confirmation, wipe all local wallet data and restart at wallet setup,
+  /// where the seed phrase restores the funds. On-chain funds are never
+  /// affected — only this device's copy is erased.
+  Future<void> _startRecovery() async {
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Restore with seed phrase?'),
+        content: const Text(
+            'This erases the wallet from this device. You can restore it '
+            'only with your seed phrase or private key — without them, '
+            'access to the funds is lost.'),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('Cancel'),
+            onPressed: () => Navigator.pop(ctx, false),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            child: const Text('Erase & Restore'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final wallet = context.read<WalletController>();
+    await wallet.wipeAllData();
+    if (!mounted) return;
+    HapticFeedback.heavyImpact();
+    Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
+      CupertinoPageRoute(builder: (_) => const WalletSetupPage()),
+      (_) => false,
+    );
+  }
+
+  String _shortAddress(String address) => address.length <= 14
+      ? address
+      : '${address.substring(0, 7)}…${address.substring(address.length - 5)}';
+
   String get _titleText {
     if (widget.isSettingPin) {
       return _awaitingConfirmation ? 'Confirm PIN' : 'Set PIN';
@@ -314,38 +362,85 @@ class _PinScreenState extends State<PinScreen> {
                 colors: [Color(0xFF03057C), Color(0xFF000000)],
               ),
             ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minHeight: constraints.maxHeight - 48,
-                    ),
-                    child: Column(
-                      children: [
-                        _buildHeaderCard()
-                            .animate()
-                            .fadeIn(duration: 350.ms)
-                            .moveY(
-                                begin: 14,
-                                end: 0,
-                                duration: 350.ms,
-                                curve: Curves.easeOutCubic),
-                        const SizedBox(height: 16),
-                        _buildPinCard()
-                            .animate(delay: 120.ms)
-                            .fadeIn(duration: 380.ms)
-                            .moveY(
-                                begin: 18,
-                                end: 0,
-                                duration: 380.ms,
-                                curve: Curves.easeOutCubic),
-                      ],
+            child: Stack(
+              children: [
+                // Soft brand-blue ambience at the top, matching Home.
+                Positioned(
+                  top: -140,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(
+                    child: Container(
+                      height: 320,
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          colors: [
+                            const Color(0xFF0A84FF).withValues(alpha: 0.20),
+                            const Color(0xFF0A84FF).withValues(alpha: 0),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                );
-              },
+                ),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    return SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight - 48,
+                        ),
+                        child: Column(
+                          children: [
+                            _buildHeaderCard()
+                                .animate()
+                                .fadeIn(duration: 350.ms)
+                                .moveY(
+                                    begin: 14,
+                                    end: 0,
+                                    duration: 350.ms,
+                                    curve: Curves.easeOutCubic),
+                            const SizedBox(height: 16),
+                            _buildPinCard()
+                                .animate(delay: 120.ms)
+                                .fadeIn(duration: 380.ms)
+                                .moveY(
+                                    begin: 18,
+                                    end: 0,
+                                    duration: 380.ms,
+                                    curve: Curves.easeOutCubic),
+                            const SizedBox(height: 20),
+                            Text(
+                              'Secured by PVAC • Octra Network',
+                              style: GoogleFonts.outfit(
+                                color: Colors.white24,
+                                fontSize: 11,
+                                letterSpacing: 1.4,
+                              ),
+                            ).animate(delay: 260.ms).fadeIn(duration: 400.ms),
+                            if (widget.isChecking && widget.allowRecovery) ...[
+                              const SizedBox(height: 6),
+                              CupertinoButton(
+                                padding: EdgeInsets.zero,
+                                onPressed: _startRecovery,
+                                child: Text(
+                                  'Forgot PIN? Restore with seed phrase',
+                                  style: GoogleFonts.outfit(
+                                    color: CupertinoColors.systemGrey,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ).animate(delay: 320.ms).fadeIn(duration: 400.ms),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
             ),
           ),
         ),
@@ -354,6 +449,8 @@ class _PinScreenState extends State<PinScreen> {
   }
 
   Widget _buildHeaderCard() {
+    final wallet = context.watch<WalletController>();
+    final lastAddress = wallet.lastWalletAddressSync;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(22),
@@ -389,7 +486,7 @@ class _PinScreenState extends State<PinScreen> {
               ],
             ),
             child: const Icon(
-              CupertinoIcons.lock_shield_fill,
+              CupertinoIcons.circle_grid_hex,
               size: 42,
               color: CupertinoColors.systemBlue,
             )
@@ -403,6 +500,16 @@ class _PinScreenState extends State<PinScreen> {
                 ),
           ),
           const SizedBox(height: 18),
+          Text(
+            'OCTRA WALLET',
+            style: GoogleFonts.outfit(
+              color: CupertinoColors.systemBlue,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 3,
+            ),
+          ),
+          const SizedBox(height: 8),
           Text(
             _titleText,
             textAlign: TextAlign.center,
@@ -436,6 +543,11 @@ class _PinScreenState extends State<PinScreen> {
                 icon: CupertinoIcons.shield_fill,
                 label: widget.isSettingPin ? 'Setup mode' : 'Unlock mode',
               ),
+              if (widget.isChecking && lastAddress != null)
+                _buildStatusChip(
+                  icon: CupertinoIcons.person_crop_circle_fill,
+                  label: _shortAddress(lastAddress),
+                ),
             ],
           ),
         ],
@@ -465,24 +577,29 @@ class _PinScreenState extends State<PinScreen> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: List.generate(_pinLength, (index) {
               final filled = index < _enteredPin.length;
-              return Container(
-                margin: const EdgeInsets.symmetric(horizontal: 10),
-                width: 16,
-                height: 16,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: filled
-                      ? CupertinoColors.systemBlue
-                      : CupertinoColors.systemGrey.withValues(alpha: 0.22),
-                  boxShadow: filled
-                      ? [
-                          BoxShadow(
-                            color: CupertinoColors.systemBlue
-                                .withValues(alpha: 0.35),
-                            blurRadius: 12,
-                          ),
-                        ]
-                      : null,
+              return AnimatedScale(
+                scale: filled ? 1.0 : 0.68,
+                duration: 180.ms,
+                curve: Curves.easeOutBack,
+                child: Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 10),
+                  width: 16,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: filled
+                        ? CupertinoColors.systemBlue
+                        : CupertinoColors.systemGrey.withValues(alpha: 0.22),
+                    boxShadow: filled
+                        ? [
+                            BoxShadow(
+                              color: CupertinoColors.systemBlue
+                                  .withValues(alpha: 0.35),
+                              blurRadius: 12,
+                            ),
+                          ]
+                        : null,
+                  ),
                 ),
               );
             }),
@@ -548,18 +665,9 @@ class _PinScreenState extends State<PinScreen> {
     );
 
     Widget key(String value) {
-      return GestureDetector(
+      return _PressableKey(
         onTap: () => _onKeyPress(value),
-        child: Container(
-          width: 74,
-          height: 74,
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.06),
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
-          ),
-          child: Center(child: Text(value, style: keyStyle)),
-        ),
+        child: Text(value, style: keyStyle),
       );
     }
 
@@ -676,6 +784,7 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
 
   void _syncFromWallet(WalletController wallet) {
     _selectedProfile = wallet.networkProfileSync;
+    _autoLockSeconds = wallet.autoLockSecondsSync;
     _mainnetRpcUrl = wallet.mainnetRpcBaseUrlSync;
     _mainnetExplorerUrl = wallet.mainnetExplorerBaseUrlSync;
     _devnetRpcUrl = wallet.devnetRpcBaseUrlSync;
@@ -738,6 +847,30 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
     }
   }
 
+  String get _autoLockLabel {
+    switch (_autoLockSeconds) {
+      case 0:
+        return 'Instant';
+      case 60:
+        return 'After 1 minute';
+      case 300:
+        return 'After 5 minutes';
+      default:
+        return 'Never';
+    }
+  }
+
+  int _autoLockSeconds = 60;
+
+  Future<void> _cycleAutoLock(WalletController wallet) async {
+    const options = [0, 60, 300, -1];
+    final current = options.indexOf(_autoLockSeconds);
+    final next = options[(current + 1) % options.length];
+    HapticFeedback.selectionClick();
+    await wallet.setAutoLockSeconds(next);
+    if (mounted) setState(() => _autoLockSeconds = next);
+  }
+
   Future<void> _toggleBiometric(WalletController wallet, bool enable) async {
     if (!enable) {
       await wallet.setBiometricEnabled(false);
@@ -786,7 +919,7 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
     await Navigator.of(context, rootNavigator: true).push<bool>(
       CupertinoPageRoute(
         fullscreenDialog: true,
-        builder: (_) => const PinScreen(isChecking: true),
+        builder: (_) => const PinScreen(isChecking: true, allowRecovery: true),
       ),
     );
     if (!wallet.hasWallet) {
@@ -1053,6 +1186,12 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
                 ),
                 const SizedBox(height: 10),
                 _buildActionTile(
+                  title: 'Auto-Lock: $_autoLockLabel',
+                  icon: CupertinoIcons.timer,
+                  onTap: () => _cycleAutoLock(wallet),
+                ),
+                const SizedBox(height: 10),
+                _buildActionTile(
                   title: 'Lock Now',
                   icon: CupertinoIcons.lock_rotation,
                   onTap: () => _lockNow(wallet),
@@ -1266,4 +1405,46 @@ Widget _buildStatusChip({
       ],
     ),
   );
+}
+
+/// Keypad key with tactile press feedback: scales down and brightens while
+/// pressed, matching the press language used across the app.
+class _PressableKey extends StatefulWidget {
+  final Widget child;
+  final VoidCallback onTap;
+
+  const _PressableKey({required this.child, required this.onTap});
+
+  @override
+  State<_PressableKey> createState() => _PressableKeyState();
+}
+
+class _PressableKeyState extends State<_PressableKey> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) => setState(() => _pressed = false),
+      onTapCancel: () => setState(() => _pressed = false),
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _pressed ? 0.88 : 1.0,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOut,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          width: 74,
+          height: 74,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: _pressed ? 0.14 : 0.06),
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+          ),
+          child: Center(child: widget.child),
+        ),
+      ),
+    );
+  }
 }

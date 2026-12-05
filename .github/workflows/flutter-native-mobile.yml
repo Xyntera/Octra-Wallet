@@ -175,7 +175,7 @@ jobs:
 
   ios-native:
     name: iOS native static libraries
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout wallet
         uses: actions/checkout@v4

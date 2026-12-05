@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:local_auth/local_auth.dart';
 import 'package:provider/provider.dart';
 
 import '../wallet.dart';
@@ -30,6 +33,158 @@ class _PinScreenState extends State<PinScreen> {
   bool _awaitingConfirmation = false;
   bool _isBusy = false;
   UniqueKey _shakeKey = UniqueKey();
+
+  // Biometric unlock + brute-force lockout state (checking mode only).
+  final LocalAuthentication _auth = LocalAuthentication();
+  bool _bioUsable = false;
+  bool _bioPromptShown = false;
+  int _lockoutSeconds = 0;
+  Timer? _lockoutTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isChecking) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _initUnlockExtras());
+    }
+  }
+
+  @override
+  void dispose() {
+    _lockoutTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _initUnlockExtras() async {
+    final wallet = context.read<WalletController>();
+    await _refreshLockout(wallet);
+    if (!mounted) return;
+    if (!wallet.biometricEnabledSync) return;
+    try {
+      final supported = await _auth.isDeviceSupported();
+      final canCheck = await _auth.canCheckBiometrics;
+      if (!mounted) return;
+      setState(() => _bioUsable = supported && canCheck);
+      if (_bioUsable && !_bioPromptShown) {
+        _bioPromptShown = true;
+        // Small delay so the screen's entrance animation lands first.
+        await Future.delayed(450.ms);
+        if (mounted) _tryBiometric();
+      }
+    } catch (_) {
+      // Biometrics unavailable — PIN remains the only path, as before.
+    }
+  }
+
+  Future<void> _refreshLockout(WalletController wallet) async {
+    final remaining = await wallet.pinLockoutSecondsRemaining();
+    if (!mounted) return;
+    _lockoutTimer?.cancel();
+    setState(() => _lockoutSeconds = remaining);
+    if (remaining > 0) {
+      _lockoutTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() {
+          _lockoutSeconds -= 1;
+          if (_lockoutSeconds <= 0) {
+            _lockoutSeconds = 0;
+            _lockoutTimer?.cancel();
+          }
+        });
+      });
+    }
+  }
+
+  String get _lockoutLabel {
+    final m = _lockoutSeconds ~/ 60;
+    final s = _lockoutSeconds % 60;
+    return m > 0
+        ? 'Too many attempts — try again in $m:${s.toString().padLeft(2, '0')}'
+        : 'Too many attempts — try again in ${s}s';
+  }
+
+  Future<void> _tryBiometric() async {
+    if (_isBusy || _lockoutSeconds > 0) return;
+    final wallet = context.read<WalletController>();
+    bool authenticated = false;
+    try {
+      authenticated = await _auth.authenticate(
+        localizedReason: 'Unlock Octra Wallet',
+        options: const AuthenticationOptions(
+          biometricOnly: true,
+          stickyAuth: true,
+        ),
+      );
+    } catch (_) {
+      authenticated = false;
+    }
+    if (!mounted) return;
+    if (!authenticated) return;
+    setState(() => _isBusy = true);
+    final ok = await wallet.unlockWithBiometricKey();
+    if (!mounted) return;
+    setState(() => _isBusy = false);
+    if (ok) {
+      HapticFeedback.mediumImpact();
+      Navigator.pop(context, true);
+    } else {
+      setState(() => _bioUsable = false);
+      _setError('Fingerprint key no longer valid — enter your PIN');
+    }
+  }
+
+  /// One-time opt-in shown right after a successful PIN unlock when the
+  /// device supports biometrics but they are not enabled yet.
+  Future<void> _maybeOfferBiometric(WalletController wallet) async {
+    if (wallet.biometricEnabledSync) return;
+    if (await wallet.biometricOffered) return;
+    bool usable = false;
+    try {
+      usable =
+          await _auth.isDeviceSupported() && await _auth.canCheckBiometrics;
+    } catch (_) {
+      usable = false;
+    }
+    if (!usable || !mounted) return;
+    await wallet.markBiometricOffered();
+    if (!mounted) return;
+    final enable = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Enable fingerprint unlock?'),
+        content: const Text(
+            'Unlock Octra Wallet with your fingerprint or face next time. '
+            'Your PIN always works as a fallback.'),
+        actions: [
+          CupertinoDialogAction(
+            child: const Text('Not now'),
+            onPressed: () => Navigator.pop(ctx, false),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            child: const Text('Enable'),
+            onPressed: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    if (enable != true || !mounted) return;
+    bool authenticated = false;
+    try {
+      authenticated = await _auth.authenticate(
+        localizedReason: 'Confirm biometrics to enable quick unlock',
+        options: const AuthenticationOptions(
+          biometricOnly: true,
+          stickyAuth: true,
+        ),
+      );
+    } catch (_) {
+      authenticated = false;
+    }
+    if (authenticated && mounted) {
+      await wallet.setBiometricEnabled(true);
+    }
+  }
 
   String get _titleText {
     if (widget.isSettingPin) {
@@ -59,7 +214,9 @@ class _PinScreenState extends State<PinScreen> {
   }
 
   void _onKeyPress(String value) {
-    if (_isBusy || _enteredPin.length >= _pinLength) return;
+    if (_isBusy || _lockoutSeconds > 0 || _enteredPin.length >= _pinLength) {
+      return;
+    }
     HapticFeedback.lightImpact();
     setState(() {
       _enteredPin += value;
@@ -71,7 +228,7 @@ class _PinScreenState extends State<PinScreen> {
   }
 
   void _onDelete() {
-    if (_isBusy || _enteredPin.isEmpty) return;
+    if (_isBusy || _lockoutSeconds > 0 || _enteredPin.isEmpty) return;
     HapticFeedback.lightImpact();
     setState(() {
       _enteredPin = _enteredPin.substring(0, _enteredPin.length - 1);
@@ -118,10 +275,23 @@ class _PinScreenState extends State<PinScreen> {
       if (!mounted) return;
       if (ok) {
         HapticFeedback.mediumImpact();
+        await _maybeOfferBiometric(wallet);
+        if (!mounted) return;
         Navigator.pop(context, true);
         return;
       }
-      _setError('Wrong PIN');
+      final attempts = await wallet.pinFailedAttempts();
+      if (!mounted) return;
+      await _refreshLockout(wallet);
+      if (!mounted) return;
+      if (_lockoutSeconds > 0) {
+        _setError('Wrong PIN');
+      } else if (attempts >= 3) {
+        _setError(
+            'Wrong PIN — ${5 - attempts} attempt${5 - attempts == 1 ? '' : 's'} left before a short lockout');
+      } else {
+        _setError('Wrong PIN');
+      }
     } finally {
       if (mounted) {
         setState(() => _isBusy = false);
@@ -154,9 +324,23 @@ class _PinScreenState extends State<PinScreen> {
                     ),
                     child: Column(
                       children: [
-                        _buildHeaderCard(),
+                        _buildHeaderCard()
+                            .animate()
+                            .fadeIn(duration: 350.ms)
+                            .moveY(
+                                begin: 14,
+                                end: 0,
+                                duration: 350.ms,
+                                curve: Curves.easeOutCubic),
                         const SizedBox(height: 16),
-                        _buildPinCard(),
+                        _buildPinCard()
+                            .animate(delay: 120.ms)
+                            .fadeIn(duration: 380.ms)
+                            .moveY(
+                                begin: 18,
+                                end: 0,
+                                duration: 380.ms,
+                                curve: Curves.easeOutCubic),
                       ],
                     ),
                   ),
@@ -209,7 +393,8 @@ class _PinScreenState extends State<PinScreen> {
               size: 42,
               color: CupertinoColors.systemBlue,
             )
-                .animate(onPlay: (controller) => controller.repeat(reverse: true))
+                .animate(
+                    onPlay: (controller) => controller.repeat(reverse: true))
                 .scale(
                   begin: const Offset(0.92, 0.92),
                   end: const Offset(1.0, 1.0),
@@ -292,7 +477,8 @@ class _PinScreenState extends State<PinScreen> {
                   boxShadow: filled
                       ? [
                           BoxShadow(
-                            color: CupertinoColors.systemBlue.withValues(alpha: 0.35),
+                            color: CupertinoColors.systemBlue
+                                .withValues(alpha: 0.35),
                             blurRadius: 12,
                           ),
                         ]
@@ -306,32 +492,44 @@ class _PinScreenState extends State<PinScreen> {
           const SizedBox(height: 18),
           AnimatedSwitcher(
             duration: 220.ms,
-            child: _errorText == null
+            child: _lockoutSeconds > 0
                 ? Text(
-                    widget.isSettingPin && _awaitingConfirmation
-                        ? 'Re-enter the same PIN'
-                        : ' ',
-                    key: const ValueKey('hint'),
-                    style: GoogleFonts.outfit(
-                      color: Colors.white54,
-                      fontSize: 13,
-                    ),
-                  )
-                : Text(
-                    _errorText!,
-                    key: const ValueKey('error'),
+                    _lockoutLabel,
+                    key: const ValueKey('lockout'),
                     style: GoogleFonts.outfit(
                       color: CupertinoColors.systemRed,
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                     ),
-                  ),
+                  )
+                : _errorText == null
+                    ? Text(
+                        widget.isSettingPin && _awaitingConfirmation
+                            ? 'Re-enter the same PIN'
+                            : ' ',
+                        key: const ValueKey('hint'),
+                        style: GoogleFonts.outfit(
+                          color: Colors.white54,
+                          fontSize: 13,
+                        ),
+                      )
+                    : Text(
+                        _errorText!,
+                        key: const ValueKey('error'),
+                        style: GoogleFonts.outfit(
+                          color: CupertinoColors.systemRed,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
           ),
           const SizedBox(height: 20),
           _buildNumpad(),
           const SizedBox(height: 14),
           Text(
-            'PIN lock is mandatory on this wallet.',
+            widget.isChecking && _bioUsable
+                ? 'Enter your PIN or tap the fingerprint icon.'
+                : 'PIN lock is mandatory on this wallet.',
             style: GoogleFonts.outfit(
               color: Colors.white38,
               fontSize: 12,
@@ -369,6 +567,31 @@ class _PinScreenState extends State<PinScreen> {
       return const SizedBox(width: 74, height: 74);
     }
 
+    Widget biometric() {
+      return GestureDetector(
+        onTap: _tryBiometric,
+        child: Container(
+          width: 74,
+          height: 74,
+          color: Colors.transparent,
+          child: const Center(
+            child: Icon(
+              Icons.fingerprint,
+              color: CupertinoColors.systemBlue,
+              size: 36,
+            ),
+          ),
+        )
+            .animate(onPlay: (controller) => controller.repeat(reverse: true))
+            .scale(
+              begin: const Offset(0.94, 0.94),
+              end: const Offset(1.0, 1.0),
+              duration: 1200.ms,
+              curve: Curves.easeInOut,
+            ),
+      );
+    }
+
     Widget delete() {
       return GestureDetector(
         onTap: _onDelete,
@@ -404,7 +627,11 @@ class _PinScreenState extends State<PinScreen> {
           const SizedBox(height: 18),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [blank(), key('0'), delete()],
+            children: [
+              if (widget.isChecking && _bioUsable) biometric() else blank(),
+              key('0'),
+              delete(),
+            ],
           ),
         ],
       ),
@@ -459,7 +686,8 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
   void _syncControllersForProfile() {
     final isDevnet = _selectedProfile == 'devnet';
     _rpcController.text = isDevnet ? _devnetRpcUrl : _mainnetRpcUrl;
-    _explorerController.text = isDevnet ? _devnetExplorerUrl : _mainnetExplorerUrl;
+    _explorerController.text =
+        isDevnet ? _devnetExplorerUrl : _mainnetExplorerUrl;
   }
 
   void _stashCurrentFields() {
@@ -487,7 +715,8 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
   }
 
   Future<void> _changePin(BuildContext context, WalletController wallet) async {
-    final verified = await Navigator.of(context, rootNavigator: true).push<bool>(
+    final verified =
+        await Navigator.of(context, rootNavigator: true).push<bool>(
       CupertinoPageRoute(
         fullscreenDialog: true,
         builder: (_) => const PinScreen(isChecking: true),
@@ -495,7 +724,8 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
     );
     if (verified != true || !context.mounted) return;
 
-    final newPin = await Navigator.of(context, rootNavigator: true).push<String>(
+    final newPin =
+        await Navigator.of(context, rootNavigator: true).push<String>(
       CupertinoPageRoute(
         fullscreenDialog: true,
         builder: (_) => const PinScreen(isSettingPin: true),
@@ -506,6 +736,46 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
     if (context.mounted) {
       setState(() {});
     }
+  }
+
+  Future<void> _toggleBiometric(WalletController wallet, bool enable) async {
+    if (!enable) {
+      await wallet.setBiometricEnabled(false);
+      if (mounted) setState(() {});
+      return;
+    }
+    bool authenticated = false;
+    try {
+      authenticated = await LocalAuthentication().authenticate(
+        localizedReason: 'Confirm biometrics to enable quick unlock',
+        options: const AuthenticationOptions(
+          biometricOnly: true,
+          stickyAuth: true,
+        ),
+      );
+    } catch (_) {
+      authenticated = false;
+    }
+    if (!authenticated) {
+      if (!mounted) return;
+      await showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('Fingerprint not enabled'),
+          content: const Text(
+              'Biometrics were not confirmed, or none are enrolled on this device. Enroll a fingerprint or face in system settings first.'),
+          actions: [
+            CupertinoDialogAction(
+              child: const Text('OK'),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    await wallet.setBiometricEnabled(true);
+    if (mounted) setState(() {});
   }
 
   Future<void> _lockNow(WalletController wallet) async {
@@ -605,8 +875,7 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
                   color: CupertinoColors.systemBlue.withValues(alpha: 0.15),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(icon,
-                    color: CupertinoColors.systemBlue, size: 20),
+                child: Icon(icon, color: CupertinoColors.systemBlue, size: 20),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -752,11 +1021,13 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
             _buildSectionCard(
               icon: CupertinoIcons.shield_fill,
               title: 'Security',
-              subtitle: 'Unlock the vault and approve sensitive actions with a PIN.',
+              subtitle:
+                  'Unlock the vault and approve sensitive actions with a PIN.',
               children: [
                 _buildMenuTile(
                   title: 'PIN Lock',
-                  subtitle: 'Always enabled for wallet unlock and protected actions',
+                  subtitle:
+                      'Always enabled for wallet unlock and protected actions',
                   trailing: const Icon(
                     CupertinoIcons.lock_fill,
                     color: CupertinoColors.systemBlue,
@@ -767,6 +1038,18 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
                   title: 'Change PIN',
                   icon: CupertinoIcons.lock_fill,
                   onTap: () => _changePin(context, wallet),
+                ),
+                const SizedBox(height: 10),
+                _buildMenuTile(
+                  title: 'Fingerprint Unlock',
+                  subtitle: wallet.biometricEnabledSync
+                      ? 'On — unlock with fingerprint or face, PIN as fallback'
+                      : 'Off — unlock with PIN only',
+                  trailing: CupertinoSwitch(
+                    value: wallet.biometricEnabledSync,
+                    activeTrackColor: CupertinoColors.systemBlue,
+                    onChanged: (value) => _toggleBiometric(wallet, value),
+                  ),
                 ),
                 const SizedBox(height: 10),
                 _buildActionTile(
@@ -780,7 +1063,8 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
             _buildSectionCard(
               icon: Icons.language,
               title: 'Network',
-              subtitle: 'Switch between mainnet and devnet, then refresh balances and history.',
+              subtitle:
+                  'Switch between mainnet and devnet, then refresh balances and history.',
               children: [
                 CupertinoSlidingSegmentedControl<String>(
                   groupValue: _selectedProfile,
@@ -788,14 +1072,16 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
                   thumbColor: CupertinoColors.systemBlue,
                   children: const {
                     'mainnet': Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      padding:
+                          EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       child: Text(
                         'Mainnet',
                         style: TextStyle(color: Colors.white),
                       ),
                     ),
                     'devnet': Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      padding:
+                          EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       child: Text(
                         'Devnet',
                         style: TextStyle(color: Colors.white),
@@ -836,7 +1122,8 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
                       color: CupertinoColors.systemBlue.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(
-                        color: CupertinoColors.systemBlue.withValues(alpha: 0.22),
+                        color:
+                            CupertinoColors.systemBlue.withValues(alpha: 0.22),
                       ),
                     ),
                     child: Text(
@@ -853,7 +1140,8 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
                 SizedBox(
                   width: double.infinity,
                   child: CupertinoButton.filled(
-                    onPressed: _savingNetwork ? null : () => _applyNetwork(wallet),
+                    onPressed:
+                        _savingNetwork ? null : () => _applyNetwork(wallet),
                     child: _savingNetwork
                         ? const CupertinoActivityIndicator(color: Colors.white)
                         : const Text('Apply Network'),

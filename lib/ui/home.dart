@@ -26,6 +26,7 @@ import 'wallet_setup.dart';
 import 'pin_screen.dart';
 import 'portfolio.dart';
 import 'exchange.dart';
+import 'circles.dart';
 import 'scanner.dart';
 import 'brand.dart';
 
@@ -1085,6 +1086,29 @@ class _DashboardTabState extends State<DashboardTab> {
                           CupertinoIcons.tray_arrow_down, () {
                         Navigator.pop(dialogContext);
                         _showStealthClaimsSheet(rootContext);
+                      }),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 14, 4, 2),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'EXPLORE',
+                            style: GoogleFonts.outfit(
+                              color: Colors.white38,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.2,
+                            ),
+                          ),
+                        ),
+                      ),
+                      _buildMenuItem(dialogContext, 'Circles',
+                          CupertinoIcons.circle_grid_hex, () {
+                        Navigator.pop(dialogContext);
+                        Navigator.of(rootContext).push(
+                          CupertinoPageRoute(
+                              builder: (_) => const CirclesPage()),
+                        );
                       }),
                       const SizedBox(
                         height: 28,

@@ -1273,6 +1273,7 @@ class WalletController extends ChangeNotifier {
               Map<String, dynamic>.from(tx), wallet.address)),
         );
         historyWalletAddress = wallet.address;
+        if (offset == 0) await _detectIncomingActivity(wallet);
       } else {
         history = [];
         historyWalletAddress = wallet.address;
@@ -1284,6 +1285,56 @@ class WalletController extends ChangeNotifier {
       }
       debugPrint("History fetch error: $e");
     }
+  }
+
+  /// In-app activity alerts: when a refresh finds incoming
+  /// transactions newer than the last one seen for this wallet +
+  /// network, surface a banner (and a History tab badge) instead
+  /// of staying silent. The first load only records the baseline.
+  String? activityAlertText;
+  int activityUnread = 0;
+
+  Future<void> _detectIncomingActivity(Wallet wallet) async {
+    try {
+      final incoming =
+          history.where((t) => t['direction'] == 'IN').toList();
+      if (incoming.isEmpty) return;
+      final newest = incoming.first;
+      final hash = (newest['hash'] ?? '').toString();
+      if (hash.isEmpty) return;
+      final key =
+          'last_incoming_${_networkProfileCache}_${wallet.address}';
+      final seen = await _storage.read(key: key);
+      if (seen == null) {
+        await _storage.write(key: key, value: hash);
+        return;
+      }
+      if (seen == hash) return;
+      var count = 0;
+      for (final t in incoming) {
+        if (t['hash'] == seen) break;
+        count++;
+      }
+      if (count == 0) return;
+      activityUnread = count;
+      final from = (newest['from'] ?? '').toString();
+      final shortFrom = from.length > 14
+          ? '${from.substring(0, 7)}…${from.substring(from.length - 5)}'
+          : from;
+      activityAlertText = count == 1
+          ? 'New payment received: ${newest['amount_label']} from $shortFrom'
+          : '$count new incoming transactions';
+      await _storage.write(key: key, value: hash);
+    } catch (_) {
+      // Alerts are best-effort; history itself already loaded.
+    }
+  }
+
+  void clearActivityAlert() {
+    if (activityAlertText == null && activityUnread == 0) return;
+    activityAlertText = null;
+    activityUnread = 0;
+    notifyListeners();
   }
 
   Future<Map<String, dynamic>> _normalizeHistoryTx(
@@ -2135,6 +2186,195 @@ class WalletController extends ChangeNotifier {
     };
     final signed = await _signTxPayload(wallet, payload);
     return rpc.sendTransaction(signed);
+  }
+
+  // --- Programs (standalone contracts) + dev tools -----------------
+  //
+  // The node's own AML compiler and program RPCs — the same ones
+  // webcli's IDE is built on — so OctraStudio can offer a real
+  // programs IDE without bundling a compiler.
+
+  /// Compiles AML source through the node (octra_compileAml).
+  /// Returns the raw result map (bytecode, size, instructions,
+  /// abi, deploy_payload, verification when present).
+  Future<Map<String, dynamic>> compileAml(String source,
+      {bool program = true}) async {
+    final res = await rpc.rpcCall('octra_compileAml', [source, program]);
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    throw StateError('Unexpected compile response');
+  }
+
+  /// Multi-file AML compile (octra_compileAmlMulti): [files] maps
+  /// project paths to their source; [mainPath] is the entry file.
+  Future<Map<String, dynamic>> compileAmlMulti(
+      Map<String, String> files, String mainPath,
+      {bool program = true}) async {
+    final res = await rpc.rpcCall('octra_compileAmlMulti', [
+      {'files': files, 'main': mainPath, 'program': program}
+    ]);
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    throw StateError('Unexpected compile response');
+  }
+
+  /// Standalone program info (vm_contract).
+  Future<Map<String, dynamic>> programInfo(String address) async {
+    final res = await rpc.rpcCall('vm_contract', [address]);
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    return {'result': result};
+  }
+
+  /// Read-only standalone program view (contract_call; params are
+  /// embedded as raw JSON, exactly like webcli's program_view_raw).
+  Future<Map<String, dynamic>> viewProgram(
+      String address, String method, dynamic params) async {
+    final caller = currentWallet?.address ?? '';
+    final res =
+        await rpc.rpcCall('contract_call', [address, method, params, caller]);
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    return {'result': result};
+  }
+
+  /// Standalone program call: a signed `program_exec` transaction
+  /// (webcli /api/program/call without a circle id).
+  Future<RpcResponse> callProgram({
+    required String address,
+    required String method,
+    required List<dynamic> params,
+    String? paramsRaw,
+    String amountRaw = '0',
+    String? feeOu,
+  }) async {
+    final wallet = currentWallet;
+    if (wallet == null) return RpcResponse(0, "No wallet", null);
+    final txNonce = await _nextNonce(wallet);
+    final payload = <String, dynamic>{
+      "from": wallet.address,
+      "to_": address,
+      "amount": amountRaw,
+      "nonce": txNonce,
+      "ou": feeOu ?? '1000',
+      "timestamp": (DateTime.now().millisecondsSinceEpoch / 1000).toDouble(),
+      "op_type": "program_exec",
+      "encrypted_data": method,
+      "message": paramsRaw ?? jsonEncode(params),
+    };
+    final signed = await _signTxPayload(wallet, payload);
+    return rpc.sendTransaction(signed);
+  }
+
+  /// webcli's program deploy base fee: 200000 ou + 1000 ou per
+  /// started KiB of deploy payload.
+  static int programDeployBaseOu(int payloadSize) =>
+      200000 + ((payloadSize + 1023) ~/ 1024) * 1000;
+
+  /// Deploys a compiled program (webcli /api/contract/deploy): the
+  /// contract address is computed by the node from bytecode +
+  /// deployer + deploy nonce; the deploy payload (when the
+  /// compiler produced one) rides in encrypted_data under op
+  /// `program_deploy`, with the fee webcli requires — the base
+  /// formula, or the node's minimum when it is one of the
+  /// sanctioned multiples (1x/2x/5x the base).
+  Future<Map<String, dynamic>> deployProgram({
+    required String bytecodeB64,
+    String? deployPayload,
+    String? params,
+  }) async {
+    final wallet = currentWallet;
+    if (wallet == null) throw StateError('No wallet selected');
+    final txNonce = await _nextNonce(wallet);
+    final addrRes = await rpc.rpcCall('octra_computeContractAddress',
+        [bytecodeB64, wallet.address, txNonce]);
+    final addrErr = rpc.rpcError(addrRes);
+    if (addrErr != null) throw StateError(addrErr);
+    final addrResult = rpc.rpcResult(addrRes);
+    final contractAddress = addrResult is Map
+        ? addrResult['address']?.toString() ?? ''
+        : '';
+    if (contractAddress.isEmpty) {
+      throw StateError('The node did not return a contract address');
+    }
+    var feeOu = 200000;
+    if (deployPayload != null && deployPayload.isNotEmpty) {
+      final base = programDeployBaseOu(deployPayload.length);
+      feeOu = base;
+      final feeRes = await rpc.rpcCall('octra_recommendedFee', [
+        'program_deploy',
+        {'encrypted_data_len': deployPayload.length}
+      ]);
+      final feeResult = rpc.rpcResult(feeRes);
+      if (feeResult is Map) {
+        final parsed =
+            int.tryParse((feeResult['minimum'] ?? '').toString());
+        if (parsed != null &&
+            (parsed == base || parsed == base * 2 || parsed == base * 5)) {
+          feeOu = parsed;
+        }
+      }
+    }
+    final payload = <String, dynamic>{
+      "from": wallet.address,
+      "to_": contractAddress,
+      "amount": "0",
+      "nonce": txNonce,
+      "ou": feeOu.toString(),
+      "timestamp": (DateTime.now().millisecondsSinceEpoch / 1000).toDouble(),
+      "op_type": (deployPayload != null && deployPayload.isNotEmpty)
+          ? "program_deploy"
+          : "deploy",
+      "encrypted_data": (deployPayload != null && deployPayload.isNotEmpty)
+          ? deployPayload
+          : bytecodeB64,
+      if (params != null && params.isNotEmpty) "message": params,
+    };
+    final signed = await _signTxPayload(wallet, payload);
+    final res = await rpc.sendTransaction(signed);
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    return {'address': contractAddress, 'fee_ou': feeOu.toString()};
+  }
+
+  /// Transaction inspector data: the confirmed transaction when
+  /// the node has it.
+  Future<Map<String, dynamic>> inspectTransaction(String hash) async {
+    final res = await rpc.rpcCall('octra_transaction', [hash]);
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    return {'result': result};
+  }
+
+  /// Raw PVAC migration status for any address (the same call the
+  /// key_switch registration flow decides from).
+  Future<Map<String, dynamic>> pvacMigrationStatus(String address) async {
+    final res = await rpc.rpcCall('octra_pvacMigrationStatus', [address]);
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    throw StateError('Unexpected migration status response');
+  }
+
+  /// Node status from the currently configured endpoint.
+  Future<Map<String, dynamic>> nodeStatus() async {
+    final res = await rpc.rpcCall('node_status', []);
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    return {'result': result};
   }
 
   // --- Circle Studio: create + publish circles ---------------------

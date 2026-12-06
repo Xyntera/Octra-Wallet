@@ -100,13 +100,18 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
         });
       case 'circle.asset':
         return _bridgeAsset(cid, payload);
+      case 'circle.info':
+        return _bridgeCircleInfo(cid);
       case 'program.info':
         return _bridgeProgramInfo(cid);
       case 'program.view':
         return _bridgeProgramView(cid, payload);
+      case 'program.storage':
+        return _bridgeProgramView(cid, {...payload, 'include_storage': true});
       case 'program.call':
         return _enqueueConfirm(() => _confirmProgramCall(cid, payload));
       case 'wallet.info':
+      case 'wallet.address':
         return Future.value({
           'address': _ctrl.currentWallet?.address ?? '',
           'network': _ctrl.activeNetworkLabelSync,
@@ -145,6 +150,10 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
       'size_bytes': result.bytes.length.toString(),
       'sealed': result.sealed,
     };
+  }
+
+  Future<Map<String, dynamic>> _bridgeCircleInfo(String cid) async {
+    return _ctrl.fetchCircleInfo(cid);
   }
 
   Future<Map<String, dynamic>> _bridgeProgramInfo(String cid) async {

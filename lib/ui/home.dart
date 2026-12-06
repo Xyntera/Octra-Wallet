@@ -29,6 +29,7 @@ import 'exchange.dart';
 import 'circles.dart';
 import 'scanner.dart';
 import 'backup.dart';
+import 'dev_tools.dart';
 import 'brand.dart';
 
 const int _octMicro = 1000000;
@@ -301,6 +302,7 @@ class _HomeTabScaffoldState extends State<HomeTabScaffold> {
 
   @override
   Widget build(BuildContext context) {
+    final activityUnread = context.watch<WalletController>().activityUnread;
     return Stack(
       children: [
         TweenAnimationBuilder<double>(
@@ -329,7 +331,13 @@ class _HomeTabScaffoldState extends State<HomeTabScaffold> {
                 bottom: 10 + MediaQuery.of(context).padding.bottom * 0.55,
                 child: _FloatingTabBar(
                   index: _tabController.index,
-                  onTap: (i) => _tabController.index = i,
+                  historyBadge: activityUnread > 0,
+                  onTap: (i) {
+                    _tabController.index = i;
+                    if (i == 3) {
+                      context.read<WalletController>().clearActivityAlert();
+                    }
+                  },
                 ),
               ),
             ],
@@ -347,8 +355,13 @@ class _HomeTabScaffoldState extends State<HomeTabScaffold> {
 class _FloatingTabBar extends StatelessWidget {
   final int index;
   final ValueChanged<int> onTap;
+  final bool historyBadge;
 
-  const _FloatingTabBar({required this.index, required this.onTap});
+  const _FloatingTabBar({
+    required this.index,
+    required this.onTap,
+    this.historyBadge = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -399,11 +412,30 @@ class _FloatingTabBar extends StatelessWidget {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            items[i].$1,
-                            size: 22,
-                            color:
-                                i == index ? Brand.accent : Brand.textSecondary,
+                          Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Icon(
+                                items[i].$1,
+                                size: 22,
+                                color: i == index
+                                    ? Brand.accent
+                                    : Brand.textSecondary,
+                              ),
+                              if (i == 3 && historyBadge)
+                                Positioned(
+                                  right: -5,
+                                  top: -2,
+                                  child: Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: const BoxDecoration(
+                                      color: Color(0xFF30D158),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                           const SizedBox(height: 2),
                           Text(
@@ -661,6 +693,43 @@ class _DashboardTabState extends State<DashboardTab> {
                       ),
                     ],
                   ),
+                  if (walletCtrl.activityAlertText != null) ...[
+                    const SizedBox(height: 20),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF30D158)
+                            .withValues(alpha: 0.12),
+                        borderRadius:
+                            BorderRadius.circular(Brand.radiusCard),
+                        border: Border.all(
+                            color: const Color(0xFF30D158)
+                                .withValues(alpha: 0.35)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(CupertinoIcons.bell_fill,
+                              color: Color(0xFF30D158), size: 19),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              walletCtrl.activityAlertText!,
+                              style: GoogleFonts.outfit(
+                                  color: Colors.white70, fontSize: 13.5),
+                            ),
+                          ),
+                          CupertinoButton(
+                            padding: EdgeInsets.zero,
+                            minimumSize: Size.zero,
+                            onPressed: walletCtrl.clearActivityAlert,
+                            child: const Icon(CupertinoIcons.xmark,
+                                color: Colors.white38, size: 16),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (walletCtrl.activeWalletNeedsBackupSync) ...[
                     const SizedBox(height: 20),
                     _buildBackupReminderCard(context, walletCtrl),
@@ -1334,6 +1403,17 @@ class _DashboardTabState extends State<DashboardTab> {
                               builder: (_) => const CirclesPage()),
                         );
                       }),
+                      if (Platform.isWindows ||
+                          Platform.isMacOS ||
+                          Platform.isLinux)
+                        _buildMenuItem(dialogContext, 'Developer Tools',
+                            CupertinoIcons.wrench, () {
+                          Navigator.pop(dialogContext);
+                          Navigator.of(rootContext).push(
+                            CupertinoPageRoute(
+                                builder: (_) => const DevToolsPage()),
+                          );
+                        }),
                       const SizedBox(
                         height: 28,
                         child: Center(

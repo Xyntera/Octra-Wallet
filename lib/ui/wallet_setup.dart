@@ -277,7 +277,7 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 16.0),
                   child: Text(
-                    "octrawallet.app • By Glaqz",
+                    "octrawallet.com • By Glaqz",
                     style: GoogleFonts.outfit(
                         color: CupertinoColors.systemGrey2,
                         fontSize: 12,

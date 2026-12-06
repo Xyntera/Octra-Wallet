@@ -1070,14 +1070,14 @@ class _DashboardTabState extends State<DashboardTab> {
         title: const Text('About Octra Wallet'),
         content: const Text(
           'Octra Wallet\n'
-          'octrawallet.app\n'
+          'octrawallet.com\n'
           'By Glaqz\n\n'
           'OCT metadata: CoinGecko octra\n'
           'Contract: 0x4647e1fe715c9e23959022c2416c71867f5a6e80',
         ),
         actions: [
           CupertinoDialogAction(
-            onPressed: () => _openExternalUrl('https://octrawallet.app'),
+            onPressed: () => _openExternalUrl('https://octrawallet.com'),
             child: const Text('Website'),
           ),
           CupertinoDialogAction(

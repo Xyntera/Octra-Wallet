@@ -160,9 +160,11 @@ pool fee — ours matched). Fees match upstream (swap 0.1 OCT, grant
 - Startup retry screen says "Octra Wallet is locked" also when the
   vault merely needs its first PIN created. Copy nit, behavior correct.
 
-**Open question for Abdurahman:** the app links to `octrawallet.app`
-(setup footer + About share text) while the README links to
-`octrawallet.com`. Both domains respond; which is canonical?
+**Domain question — resolved 2026-12-06:** the app linked to
+`octrawallet.app` (setup footer + About share text) while the README
+links to `octrawallet.com`. Abdurahman decided: **octrawallet.com is
+canonical**. The setup footer, About dialog + link, and NOTICE.md now
+all point to octrawallet.com.
 
 ## 5. Skill-based reviews of this change set
 

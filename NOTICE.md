@@ -5,7 +5,7 @@ Octra Wallet is an open-source Flutter mobile wallet for the Octra Network.
 ## Project
 
 - Product name: Octra Wallet
-- Website: https://octrawallet.app
+- Website: https://octrawallet.com
 - Maintainer branding: By Glaqz
 - Repository: https://github.com/Xyntera/Octra-Wallet
 

@@ -31,6 +31,14 @@ ShowUninstDetails show
 InstallDir "$PROGRAMFILES64\${APP_NAME}"
 InstallDirRegKey HKLM "${REG_ROOT}" "InstallDir"
 
+; Installer + uninstaller carry the app icon (passed as an absolute
+; path from CI; the relative default works from the repo root).
+!ifndef ICONFILE
+  !define ICONFILE "windows\runner\resources\app_icon.ico"
+!endif
+!define MUI_ICON "${ICONFILE}"
+!define MUI_UNICON "${ICONFILE}"
+
 !define MUI_WELCOMEPAGE_TITLE "Welcome to ${APP_NAME} ${VERSION} Setup"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY

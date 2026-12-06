@@ -493,6 +493,27 @@ still pending the devnet `/rpc` gateway's recovery (502 all
 evening); the scanner-routing half is verified live (real history
 and token data returned through `/scanner/rpc` during the outage).
 
+## 14. Desktop app icons were the Flutter default (2026-12-06, v1.4.2)
+
+Reported from a real Windows install: the app had no Octra icon.
+Root cause: `windows/runner/resources/app_icon.ico` was still the
+stock Flutter logo (verified by extracting its 256px frame), and
+the macOS AppIcon set was the same Flutter default — the desktop
+icons were never branded. Android was correct (white owl on brand
+blue) and Linux ships `assets/icon.png` (black owl), so this was
+desktop-only.
+
+Fix: regenerated both from the brand mark (`assets/owl_logo.png`,
+recolored white on the brand blue #02037A at the Android icon's
+geometry). Windows gets a full .ico ladder (16–256); macOS gets
+the full appiconset (16–1024). The NSIS installer also had no icon
+of its own — `installer.nsi` now sets MUI_ICON / MUI_UNICON from
+an ICONFILE define that the release workflow passes as an absolute
+path, so Setup.exe and Uninstall.exe carry the owl too; Start-menu
+and desktop shortcuts already point at the exe, whose embedded
+icon is now the owl. Takes effect with the next release build —
+already-installed copies keep the old icon until updated.
+
 ## 13. Mobile browser configs, desktop-only Studio, devnet key_switch registration (2026-12-06, v1.4.2)
 
 Three follow-ups from the same evening:

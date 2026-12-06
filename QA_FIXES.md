@@ -258,6 +258,47 @@ walk + node methods probed live (above). On-device UI testing is not
 possible in this environment — the flows are verified by code audit
 against the live node behavior.
 
+## 8. Dual-profile PVAC core (2026-12-06, v1.3.3)
+
+Abdurahman approved building the dual core: the two networks run
+different node generations and want opposite key profiles — mainnet
+accepts only legacy-v1, devnet runs the extended profile (§6/§7).
+Shipping only the legacy stack (v1.3.2) left in-app PVAC broken on
+devnet; shipping only the extended stack (v1.3.x) broke mainnet.
+
+**Design — both stacks in ONE library.** Each platform build compiles
+the wrapper + PVAC C API twice: once from webcli-legacy (as in
+v1.3.2) and once from the synced tree with every symbol renamed
+(`native/cpp/ext_defs.sh`: `pvac_*` → `pvacx_*` generated from the
+extended header, namespaces `pvac`/`pvac_ser`/`octra` → `pvacx`/
+`pvacx_ser`/`octrax`, exports `octra_core_*` → `octra_core_ext_*`,
+profile string via `-DOCTRA_PVAC_PROFILE`). The serializer namespace
+`pvac_ser` was the one non-obvious collision: left unrenamed, the
+linker merged the two stacks' wire formats and the extended stack
+failed its own ciphers with "bad version" — caught by the host
+verification below before it shipped. tweetnacl/randombytes are
+byte-identical in both trees and linked once. No packaging changes:
+one .so/.a/.dylib/.dll as before, both entry-point sets exported.
+
+**Routing.** `OctraCoreBridge.executePrivacyOperation` takes a
+`profile` argument; the FFI bridge looks the extended entry points
+up optionally (an older single-profile library still loads and
+answers extended requests with an explicit error). `PvacWorker`
+stamps the active profile into every queued payload and the isolate
+runner routes on it. `WalletController.activePvacProfile` is
+`extended` on devnet, `legacy` otherwise, synced into the worker on
+refresh and on network switch; the direct fhe_decrypt in the balance
+fetch passes it explicitly. PVAC key state (§7 design) is already
+scoped per wallet+network, so it reads correctly on both.
+
+**Verified on the host build (script-built library):** both stacks
+report their own profile; legacy keygen sha256 `95f9e130…` and
+extended keygen sha256 `87ab83b3…` match their standalone builds
+byte-for-byte; 90.04625 OCT encrypt/decrypt round-trips pass on
+BOTH stacks in the same library; the original smoke test still
+passes. All six platform build scripts carry the dual compile;
+CI verifies Android/iOS/desktop builds.
+
 ## 7. Verification (all local, this pass)
 
 - `flutter analyze` — **No issues found** (after every change batch).

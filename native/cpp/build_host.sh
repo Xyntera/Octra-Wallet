@@ -8,6 +8,9 @@ OUT_DIR="$SCRIPT_DIR/target/local"
 
 mkdir -p "$OUT_DIR"
 
+# Extended profile stack (symbol-renamed; see ext_defs.sh).
+source "$SCRIPT_DIR/ext_defs.sh"
+
 gcc -O2 -fPIC \
   -c "$WEBCLI_DIR/lib/tweetnacl.c" \
   -o "$OUT_DIR/tweetnacl.o"
@@ -16,9 +19,31 @@ gcc -O2 -fPIC \
   -c "$WEBCLI_DIR/lib/randombytes.c" \
   -o "$OUT_DIR/randombytes.o"
 
+g++ -std=c++17 -O2 -march=native -fPIC -pthread \
+  -c "$SCRIPT_DIR/octra_core.cpp" \
+  -I"$WEBCLI_DIR" -I"$WEBCLI_DIR/lib" -I"$WEBCLI_DIR/pvac" -I"$WEBCLI_DIR/pvac/include" \
+  -o "$OUT_DIR/octra_core.o"
+
+g++ -std=c++17 -O2 -march=native -fPIC -pthread \
+  -c "$WEBCLI_DIR/pvac/pvac_c_api.cpp" \
+  -I"$WEBCLI_DIR" -I"$WEBCLI_DIR/lib" -I"$WEBCLI_DIR/pvac" -I"$WEBCLI_DIR/pvac/include" \
+  -o "$OUT_DIR/pvac_c_api.o"
+
+g++ -std=c++17 -O2 -march=native -fPIC -pthread \
+  -c "$SCRIPT_DIR/octra_core.cpp" $EXT_DEFS \
+  -I"$EXT_DIR" -I"$EXT_DIR/lib" -I"$EXT_DIR/pvac" -I"$EXT_DIR/pvac/include" \
+  -o "$OUT_DIR/octra_core_ext.o"
+
+g++ -std=c++17 -O2 -march=native -fPIC -pthread \
+  -c "$EXT_DIR/pvac/pvac_c_api.cpp" $EXT_DEFS \
+  -I"$EXT_DIR" -I"$EXT_DIR/lib" -I"$EXT_DIR/pvac" -I"$EXT_DIR/pvac/include" \
+  -o "$OUT_DIR/pvac_c_api_ext.o"
+
 g++ -std=c++17 -O2 -march=native -fPIC -pthread -shared \
-  "$SCRIPT_DIR/octra_core.cpp" \
-  "$WEBCLI_DIR/pvac/pvac_c_api.cpp" \
+  "$OUT_DIR/octra_core.o" \
+  "$OUT_DIR/pvac_c_api.o" \
+  "$OUT_DIR/octra_core_ext.o" \
+  "$OUT_DIR/pvac_c_api_ext.o" \
   "$OUT_DIR/tweetnacl.o" \
   "$OUT_DIR/randombytes.o" \
   -I"$WEBCLI_DIR" \

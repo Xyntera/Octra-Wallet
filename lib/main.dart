@@ -9,6 +9,7 @@ import 'wallet.dart';
 import 'ui/wallet_setup.dart';
 import 'ui/home.dart';
 import 'ui/pin_screen.dart';
+import 'ui/brand.dart';
 
 final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
@@ -108,8 +109,9 @@ class _OctraWalletAppState extends State<OctraWalletApp>
       title: 'Octra Wallet',
       theme: CupertinoThemeData(
         brightness: Brightness.dark,
-        primaryColor: const Color(0xFF0A84FF), // iOS Blue
-        scaffoldBackgroundColor: Colors.black,
+        primaryColor: Brand.accent,
+        scaffoldBackgroundColor: Brand.bg,
+        barBackgroundColor: Brand.glass,
         textTheme: CupertinoTextThemeData(
           textStyle: GoogleFonts.outfit(),
         ),

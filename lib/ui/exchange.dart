@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../rpc.dart';
 import '../wallet.dart';
 import 'pin_screen.dart';
+import 'brand.dart';
 
 /// Exchange tab: Swap (devnet OCT <-> tUSD AMM), Bridge (OCT -> wOCT on
 /// Ethereum) and the address book. Ported from the official webcli surfaces
@@ -45,22 +46,23 @@ class _ExchangeTabState extends State<ExchangeTab> {
           CupertinoSliverNavigationBar(
             largeTitle: Text('Exchange',
                 style: GoogleFonts.outfit(color: Colors.white)),
-            backgroundColor: const Color(0xCC1C1C1E),
+            backgroundColor: Brand.glass,
             trailing: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: (ctrl.isDevnetSync
-                        ? const Color(0xFFFF9F0A)
-                        : const Color(0xFF32D74B))
-                    .withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(12),
+                color: (ctrl.isDevnetSync ? Brand.amber : Brand.greenBright)
+                    .withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: (ctrl.isDevnetSync ? Brand.amber : Brand.greenBright)
+                      .withValues(alpha: 0.35),
+                  width: 0.5,
+                ),
               ),
               child: Text(
                 ctrl.activeNetworkLabelSync,
                 style: GoogleFonts.outfit(
-                  color: ctrl.isDevnetSync
-                      ? const Color(0xFFFF9F0A)
-                      : const Color(0xFF32D74B),
+                  color: ctrl.isDevnetSync ? Brand.amber : Brand.greenBright,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -121,7 +123,7 @@ class _ExchangeTabState extends State<ExchangeTab> {
                       .animate()
                       .fadeIn(duration: 300.ms)
                       .slideY(begin: 0.03, curve: Curves.easeOut),
-                  const SizedBox(height: 40),
+                  const SizedBox(height: 118),
                 ],
               ),
             ),
@@ -213,15 +215,12 @@ Widget _card({required List<Widget> children}) {
     padding: const EdgeInsets.all(20),
     decoration: BoxDecoration(
       gradient: LinearGradient(
-        colors: [
-          const Color(0xFF0A84FF).withValues(alpha: 0.14),
-          Colors.transparent
-        ],
+        colors: [Brand.accent.withValues(alpha: 0.14), Colors.transparent],
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
       ),
-      borderRadius: BorderRadius.circular(20),
-      border: Border.all(color: Colors.white12),
+      borderRadius: BorderRadius.circular(Brand.radiusPanel),
+      border: Border.all(color: Brand.stroke),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -385,9 +384,9 @@ class _SwapCardState extends State<_SwapCard> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1C1C1E),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white10),
+        color: Brand.card,
+        borderRadius: BorderRadius.circular(Brand.radiusPanel),
+        border: Border.all(color: Brand.stroke),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -452,7 +451,7 @@ class _SwapCardState extends State<_SwapCard> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF2C2C2E),
+                  color: Brand.cardElevated,
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(symbol,
@@ -560,7 +559,7 @@ class _SwapCardState extends State<_SwapCard> {
             child: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: const Color(0xFF1C1C1E),
+                color: Brand.card,
                 shape: BoxShape.circle,
                 border: Border.all(color: const Color(0xFF0A84FF), width: 1.5),
               ),
@@ -756,10 +755,7 @@ class _BridgeCardState extends State<_BridgeCard> {
         padding: const EdgeInsets.all(14),
         style: GoogleFonts.outfit(color: Colors.white, fontSize: 15),
         placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
-        decoration: BoxDecoration(
-          color: const Color(0xFF2C2C2E),
-          borderRadius: BorderRadius.circular(12),
-        ),
+        decoration: Brand.input(),
       ),
       const SizedBox(height: 12),
       CupertinoTextField(
@@ -769,10 +765,7 @@ class _BridgeCardState extends State<_BridgeCard> {
         padding: const EdgeInsets.all(14),
         style: GoogleFonts.outfit(color: Colors.white, fontSize: 17),
         placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
-        decoration: BoxDecoration(
-          color: const Color(0xFF2C2C2E),
-          borderRadius: BorderRadius.circular(12),
-        ),
+        decoration: Brand.input(),
       ),
       const SizedBox(height: 16),
       CupertinoButton.filled(
@@ -802,10 +795,7 @@ class _BridgeCardState extends State<_BridgeCard> {
         const SizedBox(height: 10),
         Container(
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: const Color(0xFF2C2C2E),
-            borderRadius: BorderRadius.circular(12),
-          ),
+          decoration: Brand.input(),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -911,10 +901,7 @@ class _ContactsCardState extends State<_ContactsCard> {
         padding: const EdgeInsets.all(14),
         style: GoogleFonts.outfit(color: Colors.white, fontSize: 16),
         placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
-        decoration: BoxDecoration(
-          color: const Color(0xFF2C2C2E),
-          borderRadius: BorderRadius.circular(12),
-        ),
+        decoration: Brand.input(),
       ),
       const SizedBox(height: 12),
       CupertinoTextField(
@@ -924,7 +911,7 @@ class _ContactsCardState extends State<_ContactsCard> {
         style: GoogleFonts.outfit(color: Colors.white, fontSize: 15),
         placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
         decoration: BoxDecoration(
-          color: const Color(0xFF2C2C2E),
+          color: Brand.cardElevated,
           borderRadius: BorderRadius.circular(12),
         ),
       ),

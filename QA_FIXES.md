@@ -258,6 +258,50 @@ walk + node methods probed live (above). On-device UI testing is not
 possible in this environment — the flows are verified by code audit
 against the live node behavior.
 
+## 9. 2026 UI refresh — same brand, modern system (2026-12-06, v1.3.4)
+
+Abdurahman directed a full-UI modernization in the same branding.
+No behavior changes; this is the visual system, applied everywhere:
+
+**Design tokens (`lib/ui/brand.dart`, new).** One source of truth:
+brand colors (accent #0A84FF, deep #03057C, PVAC green, surfaces,
+glass, hairline strokes, text tiers), the public/private gradients,
+radii (card 28 / panel 24 / row 20 / input 16 / sheet 32), motion
+(240ms easeOutQuint), and an Outfit type scale (display/title/
+headline/body/caption/eyebrow) plus shared glassCard / panel /
+input / sheet decorations. Zero hard-coded card colors remain
+outside this file.
+
+**Floating glass tab bar.** The full-width tab bar is replaced by a
+translucent pill floating over the content — blurred backdrop,
+hairline border, soft shadow, animated accent pill behind the
+active tab, haptic tick on switch. Tab hosting moved from
+CupertinoTabScaffold to an IndexedStack shell; every tab's scroll
+clearance was raised so content never hides behind the bar.
+
+**Surfaces.** Balance cards: 28px radius, glass icon chips,
+uppercase eyebrow titles, display-weight tabular balances, hairline
+top highlight, deeper glows; Portfolio total card matches. Sheets:
+32px top radius with a top hairline and a slimmer grab handle;
+titles on the shared type scale. Menu rows: grouped style with
+accent-tinted icon tiles. Quick actions: glass squircles instead of
+circles. Status chips: translucent tint pills with colored dots.
+History rows: individual glass cards instead of divider rows. Swap
+asset panels and inputs, Exchange network badge, Contacts tiles:
+token radii/colors throughout. Lock screen and PIN pads sit on
+glassCard tokens (keypad keys on the fill tokens); wallet setup
+cards match; the success check uses brand green.
+
+**Legal pages were off-brand** — white background, black Helvetica
+text in an all-dark app. Now dark brand pages (glass nav bar,
+Outfit body text).
+
+Verified: flutter analyze clean; no behavior or layout-structure
+changes beyond the tab shell (all four tabs audited for the
+IndexedStack move — sheets/dialogs use the root navigator as
+before). Visual check on device isn't possible in this environment;
+CI builds all platforms.
+
 ## 8. Dual-profile PVAC core (2026-12-06, v1.3.3)
 
 Abdurahman approved building the dual core: the two networks run

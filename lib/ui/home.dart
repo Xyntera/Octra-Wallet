@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart'
@@ -26,6 +27,7 @@ import 'pin_screen.dart';
 import 'portfolio.dart';
 import 'exchange.dart';
 import 'scanner.dart';
+import 'brand.dart';
 
 const int _octMicro = 1000000;
 
@@ -204,12 +206,12 @@ Widget _keyboardAwareSheet(
 Widget _sheetHandle() {
   return Center(
     child: Container(
-      margin: const EdgeInsets.only(bottom: 18),
-      height: 4,
-      width: 40,
+      margin: const EdgeInsets.only(bottom: 20),
+      height: 5,
+      width: 38,
       decoration: BoxDecoration(
         color: Colors.white24,
-        borderRadius: BorderRadius.circular(2),
+        borderRadius: BorderRadius.circular(999),
       ),
     ),
   );
@@ -219,29 +221,19 @@ Widget _sheetTitle(String title, {String? subtitle}) {
   return Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text(
-        title,
-        style: GoogleFonts.outfit(
-          color: Colors.white,
-          fontSize: 22,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
+      Text(title, style: Brand.title()),
       if (subtitle != null) ...[
         const SizedBox(height: 8),
         Text(
           subtitle,
-          style: const TextStyle(color: Colors.white54, height: 1.35),
+          style: Brand.body(color: Brand.textSecondary),
         ),
       ],
     ],
   );
 }
 
-const BoxDecoration _sheetDecoration = BoxDecoration(
-  color: Color(0xFF1C1C1E),
-  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-);
+const BoxDecoration _sheetDecoration = Brand.sheetDecoration;
 
 class _EmptyState extends StatelessWidget {
   final IconData icon;
@@ -316,48 +308,123 @@ class _HomeTabScaffoldState extends State<HomeTabScaffold> {
           curve: Curves.easeOut,
           builder: (context, opacity, child) =>
               Opacity(opacity: opacity, child: child),
-          child: CupertinoTabScaffold(
-            controller: _tabController,
-            tabBar: CupertinoTabBar(
-              backgroundColor: const Color(0xCC1C1C1E),
-              activeColor: CupertinoColors.systemBlue,
-              items: const [
-                BottomNavigationBarItem(
-                  icon: Icon(CupertinoIcons.home),
-                  label: 'Home',
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: IndexedStack(
+                  index: _tabController.index,
+                  children: const [
+                    DashboardTab(),
+                    ExchangeTab(),
+                    PortfolioTab(),
+                    HistoryTab(),
+                  ],
                 ),
-                BottomNavigationBarItem(
-                  icon: Icon(CupertinoIcons.arrow_2_circlepath),
-                  label: 'Exchange',
+              ),
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 10 + MediaQuery.of(context).padding.bottom * 0.55,
+                child: _FloatingTabBar(
+                  index: _tabController.index,
+                  onTap: (i) => _tabController.index = i,
                 ),
-                BottomNavigationBarItem(
-                  icon: Icon(CupertinoIcons.chart_bar_alt_fill),
-                  label: 'Portfolio',
-                ),
-                BottomNavigationBarItem(
-                  icon: Icon(CupertinoIcons.time),
-                  label: 'History',
-                ),
-              ],
-            ),
-            tabBuilder: (context, index) {
-              switch (index) {
-                case 0:
-                  return const DashboardTab();
-                case 1:
-                  return const ExchangeTab();
-                case 2:
-                  return const PortfolioTab();
-                case 3:
-                  return const HistoryTab();
-                default:
-                  return const DashboardTab();
-              }
-            },
+              ),
+            ],
           ),
         ),
         const _PvacBusyOverlay(),
       ],
+    );
+  }
+}
+
+/// Floating glass tab bar (2026 refresh): a translucent pill that
+/// floats over the content with a blurred backdrop, hairline border,
+/// and an animated accent pill behind the active tab.
+class _FloatingTabBar extends StatelessWidget {
+  final int index;
+  final ValueChanged<int> onTap;
+
+  const _FloatingTabBar({required this.index, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    const items = [
+      (CupertinoIcons.home, 'Home'),
+      (CupertinoIcons.arrow_2_circlepath, 'Exchange'),
+      (CupertinoIcons.chart_bar_alt_fill, 'Portfolio'),
+      (CupertinoIcons.time, 'History'),
+    ];
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(30),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+        child: Container(
+          height: 66,
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: Brand.glass,
+            borderRadius: BorderRadius.circular(30),
+            border: Border.all(color: Brand.strokeStrong, width: 0.5),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x80000000),
+                blurRadius: 28,
+                offset: Offset(0, 12),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              for (var i = 0; i < items.length; i++)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (i != index) HapticFeedback.selectionClick();
+                      onTap(i);
+                    },
+                    child: AnimatedContainer(
+                      duration: Brand.motion,
+                      curve: Brand.curve,
+                      decoration: BoxDecoration(
+                        color: i == index
+                            ? Brand.accent.withValues(alpha: 0.18)
+                            : const Color(0x00000000),
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            items[i].$1,
+                            size: 22,
+                            color:
+                                i == index ? Brand.accent : Brand.textSecondary,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            items[i].$2,
+                            style: GoogleFonts.outfit(
+                              fontSize: 10.5,
+                              fontWeight: i == index
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                              color: i == index
+                                  ? Brand.accent
+                                  : Brand.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -425,7 +492,7 @@ class _PvacBusyOverlayState extends State<_PvacBusyOverlay> {
                         margin: const EdgeInsets.symmetric(horizontal: 32),
                         padding: const EdgeInsets.all(24),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF1C1C1E),
+                          color: Brand.card,
                           borderRadius: BorderRadius.circular(24),
                           border: Border.all(color: Colors.white12),
                           boxShadow: const [
@@ -522,7 +589,7 @@ class _DashboardTabState extends State<DashboardTab> {
           CupertinoSliverNavigationBar(
             largeTitle:
                 Text('Octra', style: GoogleFonts.outfit(color: Colors.white)),
-            backgroundColor: const Color(0xCC1C1C1E),
+            backgroundColor: Brand.glass,
             leading: CupertinoButton(
               padding: EdgeInsets.zero,
               onPressed: () => _showSideMenu(context),
@@ -549,11 +616,7 @@ class _DashboardTabState extends State<DashboardTab> {
                   _buildBalanceCard(
                     title: 'Public Balance',
                     balance: walletCtrl.publicBalance,
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF0A84FF), Color(0xFF5E5CE6)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
+                    gradient: Brand.publicGradient,
                     icon: CupertinoIcons.globe,
                   )
                       .animate(key: ValueKey('pub-${wallet.address}'))
@@ -562,11 +625,7 @@ class _DashboardTabState extends State<DashboardTab> {
                   _buildBalanceCard(
                     title: 'Private Balance',
                     balance: walletCtrl.encryptedBalance,
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF103B2F), Color(0xFF00A86B)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
+                    gradient: Brand.privateGradient,
                     icon: CupertinoIcons.lock_shield,
                     footer: _pvacCardFooter(context, walletCtrl),
                   )
@@ -665,7 +724,7 @@ class _DashboardTabState extends State<DashboardTab> {
               ),
             ),
           ),
-          const SliverPadding(padding: EdgeInsets.only(bottom: 80)),
+          const SliverPadding(padding: EdgeInsets.only(bottom: 118)),
         ],
       ),
     );
@@ -683,12 +742,14 @@ class _DashboardTabState extends State<DashboardTab> {
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         gradient: gradient,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(Brand.radiusCard),
+        border: Border.all(
+            color: Colors.white.withValues(alpha: 0.22), width: 0.5),
         boxShadow: [
           BoxShadow(
-            color: gradient.colors.first.withValues(alpha: 0.4),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
+            color: gradient.colors.first.withValues(alpha: 0.35),
+            blurRadius: 28,
+            offset: const Offset(0, 12),
           ),
         ],
       ),
@@ -697,19 +758,24 @@ class _DashboardTabState extends State<DashboardTab> {
         children: [
           Row(
             children: [
-              Icon(icon, color: Colors.white70, size: 20),
-              const SizedBox(width: 8),
-              Text(
-                title,
-                style: GoogleFonts.outfit(
-                  color: Colors.white70,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w500,
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(11),
                 ),
+                child: Icon(icon, color: Colors.white, size: 18),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                title.toUpperCase(),
+                style: Brand.eyebrow(
+                    color: Colors.white.withValues(alpha: 0.75)),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
           TweenAnimationBuilder<double>(
             key: ValueKey('balance-$title'),
             // No begin: TweenAnimationBuilder then animates from the
@@ -720,12 +786,7 @@ class _DashboardTabState extends State<DashboardTab> {
             curve: Curves.easeOutCubic,
             builder: (context, value, _) => Text(
               '${_formatOct(value)} OCT',
-              style: GoogleFonts.outfit(
-                color: Colors.white,
-                fontSize: 32,
-                fontWeight: FontWeight.bold,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+              style: Brand.display(),
             ),
           ),
           if (footer != null) ...[
@@ -1197,22 +1258,32 @@ class _DashboardTabState extends State<DashboardTab> {
     VoidCallback onTap,
   ) {
     return CupertinoButton(
+      padding: EdgeInsets.zero,
       onPressed: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.05),
-          borderRadius: BorderRadius.circular(12),
+          color: Brand.fill,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Brand.stroke),
         ),
         child: Row(
           children: [
-            Icon(icon, color: Colors.white),
-            const SizedBox(width: 16),
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: Brand.accent.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, color: Brand.accent, size: 18),
+            ),
+            const SizedBox(width: 14),
             Text(title,
                 style: GoogleFonts.outfit(color: Colors.white, fontSize: 16)),
             const Spacer(),
             const Icon(CupertinoIcons.chevron_right,
-                color: Colors.grey, size: 16),
+                color: Brand.textTertiary, size: 14),
           ],
         ),
       ),
@@ -1399,7 +1470,7 @@ class _DashboardTabState extends State<DashboardTab> {
                             CupertinoButton(
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 12, vertical: 6),
-                              color: const Color(0xFF2C2C2E),
+                              color: Brand.cardElevated,
                               borderRadius: BorderRadius.circular(16),
                               onPressed: () {
                                 addressController.text =
@@ -2826,9 +2897,12 @@ Widget _buildTransactionRow(BuildContext context, Map<String, dynamic> tx) {
     onTap: () => _showTransactionDetails(context, tx),
     behavior: HitTestBehavior.opaque,
     child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: Colors.white10)),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: Brand.fill,
+        borderRadius: BorderRadius.circular(Brand.radiusRow),
+        border: Border.all(color: Brand.stroke),
       ),
       child: Row(
         children: [
@@ -3026,7 +3100,7 @@ class _TransactionDetailsSheetState extends State<_TransactionDetailsSheet> {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: const BoxDecoration(
-        color: Color(0xFF1C1C1E),
+        color: Brand.card,
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: SafeArea(
@@ -3204,14 +3278,14 @@ Widget _buildStatusChip({
   return Container(
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
     decoration: BoxDecoration(
-      color: Colors.white.withValues(alpha: 0.06),
+      color: Brand.fill,
       borderRadius: BorderRadius.circular(999),
-      border: Border.all(color: Colors.white10),
+      border: Border.all(color: Brand.stroke),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 15, color: CupertinoColors.systemBlue),
+        Icon(icon, size: 15, color: Brand.accent),
         const SizedBox(width: 8),
         Text(
           label.isEmpty ? 'Unknown' : label,
@@ -3242,7 +3316,7 @@ class HistoryTab extends StatelessWidget {
         slivers: [
           const CupertinoSliverNavigationBar(
             largeTitle: Text('History'),
-            backgroundColor: Color(0xCC1C1C1E),
+            backgroundColor: Brand.glass,
           ),
           CupertinoSliverRefreshControl(
             onRefresh: () async {
@@ -3277,7 +3351,7 @@ class HistoryTab extends StatelessWidget {
                 childCount: visibleHistory.length,
               ),
             ),
-          const SliverPadding(padding: EdgeInsets.only(bottom: 80)),
+          const SliverPadding(padding: EdgeInsets.only(bottom: 118)),
         ],
       ),
     );
@@ -3293,7 +3367,7 @@ class _SkeletonTxRow extends StatelessWidget {
           width: width,
           height: height,
           decoration: BoxDecoration(
-            color: const Color(0xFF2C2C2E),
+            color: Brand.cardElevated,
             borderRadius: BorderRadius.circular(height / 2),
           ),
         );
@@ -3305,7 +3379,7 @@ class _SkeletonTxRow extends StatelessWidget {
             width: 42,
             height: 42,
             decoration: const BoxDecoration(
-              color: Color(0xFF2C2C2E),
+              color: Brand.cardElevated,
               shape: BoxShape.circle,
             ),
           ),
@@ -3364,11 +3438,11 @@ class _ActionButtonState extends State<_ActionButton> {
               width: 60,
               height: 60,
               decoration: BoxDecoration(
-                color: const Color(0xFF1C1C1E),
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white10),
+                color: Brand.fillStrong,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: Brand.stroke),
               ),
-              child: Icon(widget.icon, color: Colors.white),
+              child: Icon(widget.icon, color: Colors.white, size: 24),
             ),
             const SizedBox(height: 8),
             Text(widget.label,

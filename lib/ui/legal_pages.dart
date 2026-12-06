@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart' show Colors;
+
+import 'brand.dart';
 
 class LegalPage extends StatelessWidget {
   final String title;
@@ -10,22 +11,19 @@ class LegalPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return CupertinoPageScaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: Brand.bg,
       navigationBar: CupertinoNavigationBar(
-        middle: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-        backgroundColor: Colors.white,
+        middle: Text(title,
+            style: Brand.headline().copyWith(fontWeight: FontWeight.w700)),
+        backgroundColor: Brand.glass,
       ),
       child: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Text(
             content,
-            style: const TextStyle(
-              fontSize: 14,
-              height: 1.5,
-              color: Colors.black,
-              fontFamily: 'Helvetica Neue',
-            ),
+            style: Brand.body(color: Brand.textSecondary)
+                .copyWith(fontSize: 14, height: 1.55),
           ),
         ),
       ),

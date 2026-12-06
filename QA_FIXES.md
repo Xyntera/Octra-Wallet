@@ -492,3 +492,63 @@ passphrases rejected. Live node verification of the sealed fetch is
 still pending the devnet `/rpc` gateway's recovery (502 all
 evening); the scanner-routing half is verified live (real history
 and token data returned through `/scanner/rpc` during the outage).
+
+## 12. Circle browser + Circle Studio (2026-12-06, v1.4.2)
+
+**Circle browser.** §11's viewer showed HTML as source; circles
+now open as running apps. New `lib/circle_server.dart`: a local
+HTTP server (127.0.0.1, per-session token on every route) that
+mirrors webcli's model — `/oct/<id>/<path>` serves the circle's
+resources through the node RPC (sealed resources decrypted before
+serving; >2 MiB chunk-manifest assets reassembled), HTML gets the
+bridge prelude injected (`window.OctraCircle`, the same postMessage
+protocol as webcli's `circle_public_prelude.js`), `/view/<id>`
+serves the host page with the bridge dispatcher, and the local API
+subset apps call is implemented (`GET /api/circle/asset`,
+`POST /api/program/call`, deploy/asset_plain posts). New
+`lib/ui/circle_browser.dart` renders it in an in-app webview
+(flutter_inappwebview; Linux falls back to the system browser,
+which is also how webcli presents circles). Bridge scope in this
+build: circle.context, circle.asset, program.info, program.view
+(new `viewCircleProgram`, `octra_circleView` + signed Auth
+fallback), program.call, wallet.info, wallet.balance,
+object list/refs. Anything that signs goes through a native
+confirmation dialog and a `circle_call` transaction (new
+`callCircleProgram`, webcli's wire format) — a circle page never
+sees a PIN or key material, and publish-style bridge methods are
+refused with a pointer to Circle Studio.
+
+**Circle Studio.** New `lib/ui/circle_studio.dart` (entry card on
+the Circles page): create + publish a circle from the wallet.
+Deploy mirrors webcli exactly — descriptor JSON from
+`circleDeployBody`, circle id derived locally
+(`deriveCircleId`: payload hash + owner/nonce seed, base58) so
+the id is known before the `deploy_circle` transaction (0.2 OCT)
+lands; the page polls circle_info until the node registers it,
+then uploads each file: public via `circle_asset_put` (chunked
+over 2 MiB with the `/.octra/chunks/` manifest layout), sealed
+via `circle_asset_put_encrypted` with an on-device OCRS1
+envelope (new `encryptSealedAsset`, the write side of §11's
+decryptor; keyed digest, 16k padding class). Fees follow webcli's
+size table (`circleAssetFeeOu`). Success screen hands the
+oct:// address to the circle browser. Files are text-edited in
+the page in this build (no binary file picker yet); sealed
+uploads are capped at 2 MiB.
+
+**Verification.** `flutter analyze` clean; `flutter test` green —
+deploy body byte-shape, `deriveCircleId` against an independent
+implementation of webcli's derivation (both profiles), and the
+fee table. The circle server passed a 9-check live smoke test
+against a public devnet node (178.63.189.154:8080 — a bootstrap
+peer from lite_node's network.env, found while the devnet
+gateway was 502ing): the archive circle's index.html served
+with prelude + bridge injected and content intact, app.js
+(103,646 bytes) served whole, token gate 403s, host page,
+/api/circle/asset JSON and /bridge dispatch all verified. The
+same node verified the §11 found-circle path end to end
+(circle_info + the real 32,561-byte /index.html, resource key
+matching). Not yet done: a live deploy from the app (needs the
+founder's own wallet + 0.2 OCT devnet — the flow is byte-checked
+against webcli but unexercised), webview rendering on a device,
+and a live sealed_read circle fetch (still no sealed circle to
+test against; crypto remains proven against webcli's own code).

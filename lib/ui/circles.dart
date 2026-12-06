@@ -10,6 +10,8 @@ import 'package:provider/provider.dart';
 import '../utils/circle_sealed.dart';
 import '../wallet.dart';
 import 'brand.dart';
+import 'circle_browser.dart';
+import 'circle_studio.dart';
 import 'scanner.dart';
 
 /// Circles viewer (v1.4; signed + sealed reads v1.4.2): look up any
@@ -191,6 +193,28 @@ class _CirclesPageState extends State<CirclesPage> {
     }
   }
 
+  /// Opens the circle as a running app in the circle browser
+  /// (local server + webview; see CircleBrowserPage).
+  void _openApp() {
+    final ctrl = context.read<WalletController>();
+    final info = _info;
+    if (info == null) return;
+    final circleId = (info['circle_id'] ?? '').toString();
+    if (circleId.isEmpty) return;
+    final path = _path.text.trim();
+    Navigator.of(context).push(
+      CupertinoPageRoute(
+        builder: (_) => CircleBrowserPage(
+          controller: ctrl,
+          circleId: circleId,
+          initialPath: path.isEmpty ? '/index.html' : path,
+          sealedMode: info['resource_mode']?.toString() == 'sealed_read',
+          passphrase: _passphrase.text,
+        ),
+      ),
+    );
+  }
+
   Future<void> _scan() async {
     final raw = await Navigator.of(context).push<String>(
       CupertinoPageRoute(builder: (_) => const ScannerPage()),
@@ -315,6 +339,8 @@ class _CirclesPageState extends State<CirclesPage> {
                     style: Brand.body(color: Brand.red)),
               ),
             ],
+            const SizedBox(height: 24),
+            _studioCard(),
             if (_info != null) ...[
               const SizedBox(height: 24),
               _infoCard(),
@@ -542,6 +568,37 @@ class _CirclesPageState extends State<CirclesPage> {
     ).animate().fadeIn(duration: 280.ms).slideY(begin: 0.04);
   }
 
+  Widget _studioCard() {
+    final ctrl = context.read<WalletController>();
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: Brand.glassCard(radius: Brand.radiusPanel),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Circle Studio', style: Brand.headline()),
+          const SizedBox(height: 6),
+          Text(
+            'Create your own circle and publish it to '
+            '${ctrl.activeNetworkLabelSync} — it gets an oct:// '
+            'address owned by your wallet. Deploy costs 0.2 OCT '
+            'plus per-file upload fees.',
+            style: Brand.body(color: Brand.textSecondary),
+          ),
+          const SizedBox(height: 14),
+          CupertinoButton.filled(
+            onPressed: () => Navigator.of(context).push(
+              CupertinoPageRoute(
+                builder: (_) => CircleStudioPage(controller: ctrl),
+              ),
+            ),
+            child: const Text('Create a circle'),
+          ),
+        ],
+      ),
+    ).animate().fadeIn(duration: 280.ms).slideY(begin: 0.04);
+  }
+
   Widget _resourceCard() {
     final sealedMode = _info?['resource_mode']?.toString() == 'sealed_read';
     return Container(
@@ -589,6 +646,11 @@ class _CirclesPageState extends State<CirclesPage> {
             child: _resourceLoading
                 ? const CupertinoActivityIndicator(color: Colors.white)
                 : const Text('Open'),
+          ),
+          const SizedBox(height: 10),
+          CupertinoButton(
+            onPressed: _openApp,
+            child: const Text('Open as app — full circle GUI'),
           ),
           if (_resourceError != null) ...[
             const SizedBox(height: 12),

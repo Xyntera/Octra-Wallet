@@ -4,7 +4,7 @@ import 'package:cryptography/cryptography.dart';
 const _alphabet =
     '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 
-String _base58(Uint8List bytes) {
+String base58Encode(Uint8List bytes) {
   BigInt n = BigInt.parse(
     bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join(),
     radix: 16,
@@ -21,5 +21,5 @@ String _base58(Uint8List bytes) {
 
 Future<String> octraAddressFromPubKey(Uint8List pubKey) async {
   final hash = await Sha256().hash(pubKey);
-  return 'oct${_base58(Uint8List.fromList(hash.bytes))}';
+  return 'oct${base58Encode(Uint8List.fromList(hash.bytes))}';
 }

@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
+import 'dart:typed_data' show ByteData, BytesBuilder, Uint8List;
 
 import 'package:bip39/bip39.dart' as bip39;
 import 'package:crypto/crypto.dart' as crypto_hash;
@@ -1949,6 +1951,338 @@ class WalletController extends ChangeNotifier {
     };
     final signed = await _signTxPayload(wallet, payload);
     return rpc.sendTransaction(signed);
+  }
+
+  /// Circle program read (mirrors webcli `octra_circleView`): runs a
+  /// view method against a circle's program without a transaction.
+  /// Falls back to the wallet-signed `octra_circleViewAuth` when the
+  /// node requires an authenticated read.
+  Future<Map<String, dynamic>> viewCircleProgram(
+    String circleId,
+    String method,
+    String paramsJson, {
+    bool includeStorage = false,
+  }) async {
+    final caller = currentWallet?.address ?? '';
+    var res = await rpc.rpcCall('octra_circleView',
+        [circleId, method, paramsJson, caller, includeStorage]);
+    if (rpc.rpcError(res) != null && currentWallet != null) {
+      final digest =
+          crypto_hash.sha256.convert(utf8.encode(paramsJson)).toString();
+      final auth = await _circleReadAuth('octra_circle_view', circleId,
+          '$method|$digest|${includeStorage ? '1' : '0'}');
+      res = await rpc.rpcCall('octra_circleViewAuth',
+          [circleId, method, paramsJson, ...auth, includeStorage]);
+    }
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    return {'result': result};
+  }
+
+  /// Circle program call (mirrors webcli POST /api/program/call with
+  /// a circle_id): a signed `circle_call` transaction — the method
+  /// name rides in encrypted_data and the JSON params in message,
+  /// exactly like [callContract] but with the circle op type and
+  /// webcli's default fee of 1000 ou when none is specified.
+  Future<RpcResponse> callCircleProgram({
+    required String circleId,
+    required String method,
+    required List<dynamic> params,
+    String? paramsRaw,
+    String amountRaw = '0',
+    String? feeOu,
+  }) async {
+    final wallet = currentWallet;
+    if (wallet == null) return RpcResponse(0, "No wallet", null);
+    final txNonce = await _nextNonce(wallet);
+    final payload = <String, dynamic>{
+      "from": wallet.address,
+      "to_": circleId,
+      "amount": amountRaw,
+      "nonce": txNonce,
+      "ou": feeOu ?? '1000',
+      "timestamp": (DateTime.now().millisecondsSinceEpoch / 1000).toDouble(),
+      "op_type": "circle_call",
+      "encrypted_data": method,
+      "message": paramsRaw ?? jsonEncode(params),
+    };
+    final signed = await _signTxPayload(wallet, payload);
+    return rpc.sendTransaction(signed);
+  }
+
+  // --- Circle Studio: create + publish circles ---------------------
+  //
+  // Mirrors webcli's circle deploy and asset-put flows exactly:
+  // creating a circle is a `deploy_circle` transaction whose
+  // descriptor JSON also determines the circle id (derived locally
+  // from owner + deploy nonce + descriptor hash, so the id is
+  // known before the transaction lands). Assets are
+  // `circle_asset_put` transactions (body base64 in encrypted_data),
+  // or `circle_asset_put_encrypted` for sealed circles, where the
+  // body is an OCRS1 envelope produced on-device. Fees follow
+  // webcli's size table; deploy costs a flat 200000 ou (0.2 OCT).
+
+  static const int circleDeployFeeOu = 200000;
+  static const int circleAssetDirectMaxBytes = 2097152;
+  static const int circleAssetMaxBytes = 33554432;
+
+  /// webcli's circle_asset_ou_from_b64_len, expressed on raw size.
+  static int circleAssetFeeOu(int rawBytes) {
+    if (rawBytes <= 4096) return 5000;
+    if (rawBytes <= 16384) return 10000;
+    if (rawBytes <= 32768) return 20000;
+    if (rawBytes <= 131072) return 40000;
+    if (rawBytes <= 524288) return 80000;
+    if (rawBytes <= 2097152) return 160000;
+    if (rawBytes <= 8388608) return 320000;
+    return 640000;
+  }
+
+  /// The deploy descriptor JSON, byte-identical to webcli's
+  /// deployPayload + deploy_body assembly (key order matters: the
+  /// descriptor is hashed into the circle id).
+  static String circleDeployBody({required bool sealed}) =>
+      jsonEncode(<String, dynamic>{
+        'runtime': 'octb',
+        'privacy_class': sealed ? 'sealed' : 'public',
+        'browser_mode': 'native_sealed',
+        'resource_mode': sealed ? 'sealed_read' : 'public_resources',
+        'code_b64': null,
+        'policy_hash': null,
+        'members_root': null,
+        'export_policy': null,
+        'limits': <String, dynamic>{
+          'max_stable_bytes': '33554432',
+          'max_assets_bytes': '33554432',
+          'max_inline_value': '65536',
+          'max_wasm_bytes': '33554432',
+        },
+      });
+
+  /// sha256(tag || 0x00 || u32be(len) || part || ...) — the framing
+  /// webcli uses for circle hashes (same as the resource key).
+  static Uint8List _framedHash(String tag, List<List<int>> parts) {
+    final builder = BytesBuilder(copy: false)
+      ..add(utf8.encode(tag))
+      ..addByte(0);
+    for (final part in parts) {
+      builder
+        ..add((ByteData(4)..setUint32(0, part.length)).buffer.asUint8List())
+        ..add(part);
+    }
+    return Uint8List.fromList(crypto_hash.sha256.convert(builder.toBytes()).bytes);
+  }
+
+  /// Derives the circle id a deploy will create, exactly as webcli:
+  /// seed = H("octra:circle_deploy_id:v1", [owner, nonce_be8,
+  /// H_hex("octra:circle_deploy_payload:v1", [deploy_body])]),
+  /// id = "oct" + first 44 base58 chars of the seed.
+  static String deriveCircleId(
+      String ownerAddress, int deployNonce, String deployBody) {
+    final payloadHash = _framedHash(
+        'octra:circle_deploy_payload:v1', [utf8.encode(deployBody)]);
+    final payloadHashHex =
+        payloadHash.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final nonceBe = (ByteData(8)..setUint64(0, deployNonce))
+        .buffer
+        .asUint8List();
+    final seed = _framedHash('octra:circle_deploy_id:v1',
+        [utf8.encode(ownerAddress), nonceBe, utf8.encode(payloadHashHex)]);
+    final b58 = base58Encode(seed);
+    final String part;
+    if (b58.length >= 44) {
+      part = b58.substring(0, 44);
+    } else if (b58.isEmpty) {
+      part = '1' * 44;
+    } else {
+      final ext = StringBuffer(b58);
+      var i = 0;
+      while (ext.length < 44) {
+        ext.write(b58[i % b58.length]);
+        i++;
+      }
+      part = ext.toString().substring(0, 44);
+    }
+    return 'oct$part';
+  }
+
+  /// Deploys a new circle owned by the active wallet. Returns the
+  /// derived circle id (valid as soon as the transaction lands).
+  Future<({String circleId, RpcResponse res})> deployCircle({
+    required bool sealed,
+  }) async {
+    final wallet = currentWallet;
+    if (wallet == null) {
+      return (circleId: '', res: RpcResponse(0, 'No wallet', null));
+    }
+    final body = circleDeployBody(sealed: sealed);
+    final txNonce = await _nextNonce(wallet);
+    final circleId = deriveCircleId(wallet.address, txNonce, body);
+    final payload = <String, dynamic>{
+      "from": wallet.address,
+      "to_": circleId,
+      "amount": "0",
+      "nonce": txNonce,
+      "ou": circleDeployFeeOu.toString(),
+      "timestamp": (DateTime.now().millisecondsSinceEpoch / 1000).toDouble(),
+      "op_type": "deploy_circle",
+      "message": body,
+    };
+    final signed = await _signTxPayload(wallet, payload);
+    final res = await rpc.sendTransaction(signed);
+    return (circleId: circleId, res: res);
+  }
+
+  Future<RpcResponse> _putCircleAssetTx({
+    required Wallet wallet,
+    required String circleId,
+    required String opType,
+    required String encryptedData,
+    required Map<String, dynamic> message,
+    required int feeOu,
+  }) async {
+    final txNonce = await _nextNonce(wallet);
+    final payload = <String, dynamic>{
+      "from": wallet.address,
+      "to_": circleId,
+      "amount": "0",
+      "nonce": txNonce,
+      "ou": feeOu.toString(),
+      "timestamp": (DateTime.now().millisecondsSinceEpoch / 1000).toDouble(),
+      "op_type": opType,
+      "encrypted_data": encryptedData,
+      "message": jsonEncode(message),
+    };
+    final signed = await _signTxPayload(wallet, payload);
+    return rpc.sendTransaction(signed);
+  }
+
+  void _throwIfRpcError(RpcResponse res, String what) {
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError('$what failed: $err');
+  }
+
+  /// Publishes one public asset to a circle. Assets over 2 MiB are
+  /// split into `/.octra/chunks/...` resources plus a manifest, the
+  /// layout webcli uses and the circle browser reassembles.
+  Future<void> putCircleAsset({
+    required String circleId,
+    required String path,
+    required Uint8List bytes,
+    required String contentType,
+    void Function(String step)? onStep,
+  }) async {
+    final wallet = currentWallet;
+    if (wallet == null) throw StateError('No wallet');
+    if (bytes.length > circleAssetMaxBytes) {
+      throw StateError('Asset exceeds the 32 MiB circle limit.');
+    }
+    final normalized = normalizeCircleResourcePath(path);
+    if (bytes.length <= circleAssetDirectMaxBytes) {
+      onStep?.call('Uploading $normalized');
+      final res = await _putCircleAssetTx(
+        wallet: wallet,
+        circleId: circleId,
+        opType: 'circle_asset_put',
+        encryptedData: base64Encode(bytes),
+        message: {'path': normalized, 'content_type': contentType},
+        feeOu: circleAssetFeeOu(bytes.length),
+      );
+      _throwIfRpcError(res, 'Upload of $normalized');
+      return;
+    }
+    final digest = crypto_hash.sha256.convert(bytes).toString();
+    final chunks = <Map<String, dynamic>>[];
+    var index = 0;
+    for (var offset = 0;
+        offset < bytes.length;
+        offset += circleAssetDirectMaxBytes, index++) {
+      final end = min(offset + circleAssetDirectMaxBytes, bytes.length);
+      final chunk = Uint8List.sublistView(bytes, offset, end);
+      final chunkPath =
+          '/.octra/chunks/$digest/${index.toString().padLeft(4, '0')}';
+      onStep?.call('Uploading chunk ${index + 1} of $normalized');
+      final res = await _putCircleAssetTx(
+        wallet: wallet,
+        circleId: circleId,
+        opType: 'circle_asset_put',
+        encryptedData: base64Encode(chunk),
+        message: {'path': chunkPath, 'content_type': 'application/octet-stream'},
+        feeOu: circleAssetFeeOu(chunk.length),
+      );
+      _throwIfRpcError(res, 'Upload of chunk $index');
+      chunks.add({
+        'path': chunkPath,
+        'size_bytes': chunk.length.toString(),
+        'sha256': crypto_hash.sha256.convert(chunk).toString(),
+      });
+    }
+    final manifest = jsonEncode({
+      'format': 'octra.circle.asset.chunks.v1',
+      'content_type': contentType,
+      'encoding': 'identity',
+      'size_bytes': bytes.length.toString(),
+      'sha256': digest,
+      'chunks': chunks,
+    });
+    onStep?.call('Uploading manifest for $normalized');
+    final manifestBytes = utf8.encode(manifest);
+    final res = await _putCircleAssetTx(
+      wallet: wallet,
+      circleId: circleId,
+      opType: 'circle_asset_put',
+      encryptedData: base64Encode(manifestBytes),
+      message: {
+        'path': normalized,
+        'content_type': 'application/vnd.octra.circle.chunks+json',
+      },
+      feeOu: circleAssetFeeOu(manifestBytes.length),
+    );
+    _throwIfRpcError(res, 'Upload of the manifest for $normalized');
+  }
+
+  /// Publishes one asset to a sealed circle: the bytes are
+  /// encrypted on-device into an OCRS1 envelope and stored as
+  /// ciphertext (single put; sealed assets are capped at 2 MiB in
+  /// this build).
+  Future<void> putCircleAssetSealed({
+    required String circleId,
+    required String path,
+    required Uint8List bytes,
+    required String contentType,
+    required String passphrase,
+    String keyId = 'main',
+  }) async {
+    final wallet = currentWallet;
+    if (wallet == null) throw StateError('No wallet');
+    if (bytes.length > circleAssetDirectMaxBytes) {
+      throw StateError('Sealed assets are limited to 2 MiB in this build.');
+    }
+    final normalized = normalizeCircleResourcePath(path);
+    final sealed = await encryptSealedAsset(
+      circleId: circleId,
+      keyId: keyId,
+      passphrase: passphrase,
+      plaintext: bytes,
+    );
+    final b64Len = sealed.ciphertextB64.length;
+    final rawLimit = ((b64Len + 3) ~/ 4) * 3;
+    final res = await _putCircleAssetTx(
+      wallet: wallet,
+      circleId: circleId,
+      opType: 'circle_asset_put_encrypted',
+      encryptedData: sealed.ciphertextB64,
+      message: {
+        'path': normalized,
+        'content_type': contentType,
+        'key_id': keyId,
+        'plaintext_hash': sealed.plaintextHash,
+      },
+      feeOu: circleAssetFeeOu(rawLimit),
+    );
+    _throwIfRpcError(res, 'Sealed upload of $normalized');
   }
 
   String? txHashOf(RpcResponse res) {

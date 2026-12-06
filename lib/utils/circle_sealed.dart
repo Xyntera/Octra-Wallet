@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -213,6 +214,65 @@ Future<Uint8List> decryptSealedAsset({
     }
   }
   return plaintext;
+}
+
+/// Encrypts one asset for a sealed circle (the write side of
+/// [decryptSealedAsset], mirroring webcli's encryptSealedBytes):
+/// frames the plaintext as u32be length + bytes + random padding
+/// up to the [paddingClass] boundary, encrypts with the read key
+/// under a random 12-byte nonce, and returns the base64 "OCRS1"
+/// envelope plus the keyed plaintext digest the node stores.
+Future<({String ciphertextB64, String plaintextHash})> encryptSealedAsset({
+  required String circleId,
+  required String keyId,
+  required String passphrase,
+  required Uint8List plaintext,
+  String paddingClass = '16k',
+}) async {
+  final target = switch (paddingClass) {
+    '4k' => 4096,
+    '16k' => 16384,
+    '32k' => 32768,
+    '128k' => 131072,
+    _ => 0,
+  };
+  final bare = BytesBuilder(copy: false)
+    ..add(_u32be(plaintext.length))
+    ..add(plaintext);
+  var frame = bare.toBytes();
+  if (target > 0) {
+    final aligned = (frame.length + target - 1) ~/ target * target;
+    if (aligned > frame.length) {
+      final rnd = Random.secure();
+      frame = Uint8List.fromList([
+        ...frame,
+        ...List.generate(aligned - frame.length, (_) => rnd.nextInt(256)),
+      ]);
+    }
+  }
+  final keyBytes =
+      await deriveSealedReadKeyBytes(circleId, keyId, passphrase);
+  final aes = AesGcm.with256bits();
+  final nonce = aes.newNonce();
+  final box = await aes.encrypt(
+    frame,
+    secretKey: await aes.newSecretKeyFromBytes(keyBytes),
+    nonce: nonce,
+  );
+  final envelope = BytesBuilder(copy: false)
+    ..add(ascii.encode('OCRS1'))
+    ..add(nonce)
+    ..add(box.cipherText)
+    ..add(box.mac.bytes);
+  final digest = await _keyedDigestHex(
+    sealedDigestSalt(circleId, keyId),
+    passphrase,
+    plaintext,
+  );
+  return (
+    ciphertextB64: base64Encode(envelope.toBytes()),
+    plaintextHash: digest,
+  );
 }
 
 /// Whether a content type renders as text in the viewer (mirrors

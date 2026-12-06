@@ -9,6 +9,13 @@
 # packages, and plugins designed to encourage good coding practices.
 include: package:flutter_lints/flutter.yaml
 
+analyzer:
+  exclude:
+    # OctraStudio is its own package (apps/octra_studio) with its
+    # own pubspec and analysis; the wallet's analyzer must not
+    # try to resolve its files against the wallet's packages.
+    - "apps/**"
+
 linter:
   # The lint rules applied to this project can be customized in the
   # section below to disable rules from the `package:flutter_lints/flutter.yaml`

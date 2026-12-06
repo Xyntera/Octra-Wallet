@@ -115,7 +115,9 @@ class _TotalValueCard extends StatelessWidget {
         children: [
           Text('TOTAL VALUE', style: Brand.eyebrow()),
           const SizedBox(height: 8),
-          if (ctrl.octPrice == 0.0)
+          if (ctrl.hideBalancesSync)
+            Text('••••••', style: Brand.display())
+          else if (ctrl.octPrice == 0.0)
             Text(
               '—',
               style: Brand.display(),
@@ -131,16 +133,17 @@ class _TotalValueCard extends StatelessWidget {
               ),
             ),
           const SizedBox(height: 4),
-          TweenAnimationBuilder<double>(
-            tween: Tween(end: oct),
-            duration: const Duration(milliseconds: 700),
-            curve: Curves.easeOutCubic,
-            builder: (context, value, _) => Text(
-              '${_fmtOct(value)} OCT',
-              style: GoogleFonts.outfit(
-                  color: CupertinoColors.systemGrey, fontSize: 15),
+          if (!ctrl.hideBalancesSync)
+            TweenAnimationBuilder<double>(
+              tween: Tween(end: oct),
+              duration: const Duration(milliseconds: 700),
+              curve: Curves.easeOutCubic,
+              builder: (context, value, _) => Text(
+                '${_fmtOct(value)} OCT',
+                style: GoogleFonts.outfit(
+                    color: CupertinoColors.systemGrey, fontSize: 15),
+              ),
             ),
-          ),
           const SizedBox(height: 16),
           Row(
             children: [
@@ -427,14 +430,18 @@ class _WalletBreakdownList extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Text(
-                      usd != null ? '\$${_fmtUsd(usd)}' : '—',
+                      ctrl.hideBalancesSync
+                          ? '••••••'
+                          : (usd != null ? '\$${_fmtUsd(usd)}' : '—'),
                       style: GoogleFonts.outfit(
                           color: Colors.white,
                           fontSize: 15,
                           fontWeight: FontWeight.w600),
                     ),
                     Text(
-                      oct != null ? '${_fmtOct(oct)} OCT' : '…',
+                      ctrl.hideBalancesSync
+                          ? '••••••'
+                          : (oct != null ? '${_fmtOct(oct)} OCT' : '…'),
                       style: GoogleFonts.outfit(
                           color: CupertinoColors.systemGrey, fontSize: 12),
                     ),

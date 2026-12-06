@@ -94,6 +94,10 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
       if (data != null) {
         await wallet.addWallet(
             data['address']!, data['privateKeyBase64']!, data['mnemonic']);
+        // Importing means the user already holds the secret — no
+        // backup reminder for this wallet.
+        final added = wallet.currentWallet;
+        if (added != null) await wallet.markBackupConfirmed(added.address);
         await _finishSetup(wallet);
         return;
       }
@@ -150,6 +154,9 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
     try {
       await Future.delayed(500.ms);
       await wallet.addWallet(address, privKey, mnemonic);
+      // The backup screen's "I have saved it" is the confirmation.
+      final added = wallet.currentWallet;
+      if (added != null) await wallet.markBackupConfirmed(added.address);
       await _finishSetup(wallet);
     } catch (e) {
       if (!mounted) return;

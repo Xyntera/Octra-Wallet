@@ -1184,6 +1184,22 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
                   ),
                 ),
                 const SizedBox(height: 10),
+                _buildMenuTile(
+                  title: 'Hide Balances',
+                  subtitle: wallet.hideBalancesSync
+                      ? 'On — amounts show as bullets on Home and Portfolio'
+                      : 'Off — amounts are visible',
+                  trailing: CupertinoSwitch(
+                    value: wallet.hideBalancesSync,
+                    activeTrackColor: CupertinoColors.systemBlue,
+                    onChanged: (value) async {
+                      HapticFeedback.selectionClick();
+                      await wallet.setHideBalances(value);
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                ),
+                const SizedBox(height: 10),
                 _buildActionTile(
                   title: 'Auto-Lock: $_autoLockLabel',
                   icon: CupertinoIcons.timer,

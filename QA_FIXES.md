@@ -1,0 +1,266 @@
+# QA + Fix Pass — v1.3.2 (UNCOMMITTED — awaiting Abdurahman's commit call)
+
+Rule for this pass: nothing is committed or pushed until Abdurahman says
+"commit". All changes are local to this working copy; CI runs once, at the
+end, on the final batched commit.
+
+## 1. PVAC private features restored (Option A — legacy profile)
+
+**Problem.** v1.3.0 synced the vendored PVAC to upstream webcli a9a6ce6.
+That changed key generation (new "extended" profile: circuit-PRF material
+added, H-matrix generation changed, serialization changed). The mainnet
+node rejects the new profile (`pvac_ser: bad version`), so registration
+always failed and Encrypt / Decrypt / Private Send were dead. Existing
+users additionally hit a local-vs-remote key conflict. Full research:
+docs/pvac-key-upgrade-cli.md.
+
+**Fix.** The app-side bridge (native/cpp/octra_core.cpp) is byte-identical
+to v1.2.0 — only the vendored tree under it changed. So:
+
+- Added `native/vendor/webcli-legacy/` — the v1.2.0 vendored webcli tree
+  (the exact PVAC + stealth stack mainnet runs: legacy v1 profile,
+  hfhe_v1 ciphers).
+- All six platform build scripts (host, Android, iOS, macOS, Linux,
+  Windows) now default `WEBCLI_DIR` to `webcli-legacy`. The synced tree
+  remains at `native/vendor/webcli`, ready to switch back when the node
+  deploys the extended profile (tripwire: `octra_pvacMigrationStatus`
+  going live).
+- `octra_core_version` / `octra_core_health` now report
+  `"pvac_profile": "legacy-v1"` so the backend is provable from the app.
+
+**Verified locally (host build):**
+- register_pubkey for a fixed test seed is **byte-identical** to the
+  pristine v1.2.0 core (sha256 95f9e13083de…), AES KAT identical.
+- smoke_test.py: register / encrypt / decrypt / view_keypair /
+  stealth_scan — all true.
+- Cross-core ciphers: new build encrypts → old core decrypts, and
+  old → new, both directions correct.
+- Node acceptance of this exact key format was proven live earlier
+  (`octra_registerPvacPubkey` → status ok, format "compressed").
+
+**Wrong private balance (same root incident, reported 2026-12-05):**
+the app showed Private Balance 4,724,475,091,028.70 OCT where webcli
+shows 90.04625 OCT. The extended core does not error on a legacy
+cipher — it silently mis-decodes it into a ~1e18 garbage i64.
+Reproduced locally with the exact amount: legacy-encrypted 90.04625
+OCT decrypts under the extended core to 7,562,816,957,788,094,576
+µOCT (ok: true!), and under the legacy core to exactly 90,046,250.
+The legacy backend (§1) fixes the value itself. Defense in depth in
+`_fetchEncryptedBalance`: a decode is now rejected as implausible
+when field_hi ≠ 0 or the raw value is negative or above 1e11 OCT, so
+a mis-decode can never again render as a balance (previously the only
+guard was negative → 0). This also protects every consumer of the
+cached `encryptedRaw` (Decrypt / Private Send amount validation).
+
+**Dart-side registration fixes (same root incident):**
+- The menu's "Register PVAC Key" showed its informational message through
+  the error dialog (red ✗, heavy haptic) and never reported the outcome.
+  It now awaits the real registration and reports success/failure
+  truthfully.
+- Registration attempts could race (background + Encrypt + menu each
+  started their own). All callers now share one in-flight attempt per
+  address (`ensurePvacRegisteredShared`); Encrypt, Decrypt, Private Send
+  and Claim all use it.
+- Failures were one generic "PVAC registration failed". Each failure
+  point now records a specific reason (`lastPvacRegistrationError`) —
+  notably the foreign-key case: an address whose on-chain key was
+  registered from a different seed now says exactly that.
+
+## 2. Swap page (Exchange tab) — rebuilt
+
+Quote formula verified against upstream swap.js (constant product, no
+pool fee — ours matched). Fees match upstream (swap 0.1 OCT, grant
+0.001 OCT). Fixes and upgrades:
+
+- **Two-panel layout**: You pay / You receive panels with balances, MAX
+  button (fee-aware), token chips, animated flip button, animated
+  receive amount.
+- **Rate, price impact, fee, pool rows** — price impact (upstream shows
+  it; we didn't) is color-coded with a warning at ≥10%.
+- **Balance validation before the PIN**: insufficient amount+fee is
+  caught inline and disables the button with the reason as its label —
+  previously any amount passed the PIN prompt and failed on-chain.
+- **Fresh pricing at submit**: reserves are re-fetched before the
+  confirm dialog; the confirm now shows pay / receive / impact / fee /
+  total debit (upstream's confirm shows the same breakdown; ours was a
+  one-line question).
+- **Crash/robustness**: the submit handler could leave the spinner stuck
+  forever on an exception and called setState after dispose. Now
+  try/finally + mounted checks throughout.
+- **Stale data**: reserves older than 30 s are badged "stale";
+  `loadSwapData` reports success/failure and the submit aborts cleanly
+  when the pool can't be loaded.
+- Amount parser hardened (strict format; malformed input like "1.2.3"
+  was previously accepted as 1.2).
+
+## 3. Bridge card — same treatment
+
+- Pre-PIN validation: Ethereum address format, amount format, and
+  balance + fee headroom — previously all errors surfaced only after
+  the PIN prompt, some as on-chain failures.
+- Confirm dialog now itemizes lock amount / recipient / fee / total
+  debit.
+- Submit extracted to a guarded method (try/finally, mounted checks) —
+  same stuck-spinner and setState-after-dispose bugs fixed.
+
+## 4. Full-app audit (all screens read end-to-end)
+
+- **Contacts (Exchange)**: saving a contact with an empty name or an
+  invalid address silently did nothing — and the form cleared anyway, so
+  the user lost the input believing it saved. `addContact` now validates
+  (same soft address check as the send flows) and returns success; the UI
+  keeps the input and explains on failure, confirms with a haptic on save.
+- **Clipboard**: the setup flow wiped copied secrets after 45 s, but the
+  Home copy helper (used by the Export Wallet sheet for the seed phrase
+  and private key!) never cleared. `_copyToClipboard` now schedules the
+  same 45 s wipe for everything it copies.
+- **Confirm dialogs**: `_confirmFeeAndSecurity` showed amount + fee but
+  let hopeless spends through to fail at the node. It now blocks early
+  with an "Insufficient Balance" dialog when amount + fee exceeds the
+  public balance (Public Send, Encrypt, Bulk Send). Bulk Send also
+  under-reported fees — it charged the standard fee **per recipient**
+  but the confirm showed one fee; the dialog and the guard now multiply
+  by the recipient count (`feeCount`).
+- **Home balance cards**: the count-up animation restarted from 0 on
+  every refresh. It now animates from the previously shown value (the
+  Portfolio card already did this correctly).
+- **Wallets sheet**: the selected-wallet checkmark compared Wallet
+  objects by identity; Wallet has no `==` override and repaired wallets
+  are new instances. Now compared by address, like Portfolio.
+- **Portfolio chart**: a flat price series (min == max) produced a
+  zero-height axis that breaks fl_chart scaling. The chart now keeps a
+  minimum pad.
+- **Transaction details**: if the full-details fetch threw, the loading
+  spinner never stopped. Now try/catch/finally; list-level data remains
+  on screen.
+- **Stealth claims / Tokens sheets**: raw exception text (`Bad state: …`)
+  shown to users; now routed through `_friendlyError` like everywhere
+  else. Token transfer sheet now disposes its text controllers.
+- **Wallet setup**: an exception during import or backup-save (e.g. a
+  storage failure) left the spinner stuck and the button dead. Both
+  handlers now catch, reset, and show what happened.
+- **Lock screen**: if biometric unlock threw (secure-storage error), the
+  busy flag stayed set and the PIN keypad — on a screen that cannot be
+  dismissed — stayed dead. Now try/finally; PIN entry always recovers.
+- **Settings → Network**: a malformed custom RPC/explorer URL was saved
+  unchecked and then broke every RPC call in the app. URLs are now
+  validated as absolute http(s) addresses before saving.
+- **Amount parsers**: Swap and Bridge each grew their own near-identical
+  parser; consolidated into one shared `_parseUnits6` in exchange.dart.
+
+**Reviewed and deliberately left alone:**
+- Bulk Send pops the sheet after a partial failure. Keeping it open
+  would invite a full resubmit and double-pay the recipients that
+  already succeeded (submission stops at the first error; succeeded
+  ones are on-chain). The result message reports the counts.
+- Sheet-local text controllers in the StatefulBuilder sheets are not
+  disposed (only State-owned ones are, throughout the app). They are
+  pure Dart objects with no listeners once unmounted; churn risk of
+  restructuring five sheets outweighs the benefit.
+- Startup retry screen says "Octra Wallet is locked" also when the
+  vault merely needs its first PIN created. Copy nit, behavior correct.
+
+**Open question for Abdurahman:** the app links to `octrawallet.app`
+(setup footer + About share text) while the README links to
+`octrawallet.com`. Both domains respond; which is canonical?
+
+## 5. Skill-based reviews of this change set
+
+Reviewed with the code-review-and-quality, security-and-hardening, and
+performance-optimization skills (five-axis pass):
+
+- **Correctness**: new guards traced by hand (insufficient-balance
+  guard fires only when the fee is known and amount + fee > balance;
+  fee fetch failure skips the guard rather than blocking sends; swap
+  MAX is fee-aware in both directions; parsers reject "1.2.3" and
+  7-decimal input). No Dart test suite exists in the repo — verification
+  is `flutter analyze` + native smoke tests (below).
+- **Security**: threat boundary is user input + user-configured RPC.
+  This pass *adds* validation at both boundaries (contact addresses,
+  network URLs, amounts). Clipboard auto-clear now covers exported
+  secrets. Accepted risk, documented in §1: the legacy PVAC profile
+  lacks upstream's newer circuit-PRF hardening — forced by node
+  compatibility, with a defined tripwire to switch back.
+- **Performance**: no new hot-path work; the swap submit adds one
+  reserves refresh before the PIN (deliberate — stale quotes were the
+  bug). Balance tween change removes a visual restart, same cost.
+- **Architecture**: fixes were pushed into the shared helpers
+  (`_confirmFeeAndSecurity`, `_copyToClipboard`, `_parseUnits6`,
+  `addContact`) instead of bolted onto individual screens, so every
+  caller inherits them.
+
+## 6. Private-flow production pass (2026-12-05, later)
+
+Triggered by Abdurahman's devnet report: during a private transaction
+the scanner "sticks" and a "PVAC register running" overlay haunts the
+background. Root causes found by reading the flow + probing both live
+nodes, and the production patterns taken from upstream webcli
+(`lib/stealth_scan.hpp`, `stealth_scan_from_epoch`, the key_switch 409
+model):
+
+**Devnet facts (live-verified):** devnet runs the NEW node (v3.0.0):
+`octra_runtimeVersion` and `octra_pvacMigrationStatus` answer there
+(mainnet: method not found), the key_switch upgrade flow works, and
+private transfers are active (~1,035 stealth outputs, latest near the
+current epoch). The networks want opposite key profiles today —
+legacy on mainnet, extended on devnet. The app-side consequences
+below are fixed; the per-network core profile remains an open
+decision for Abdurahman.
+
+1. **Stealth scan could never work on devnet.** The scan made ONE
+   unbounded `octra_stealthOutputs[0]` call; the devnet node rejects
+   it ("RPC response exceeds byte limit", ~1,035 outputs) and the app
+   silently treated the error as "no outputs" — while on mainnet the
+   same call grows toward the same wall. Rebuilt as upstream does it:
+   paged walk over `octra_stealthOutputsPage` (100/page, cursor must
+   strictly advance, 1024-page cap), per-page native scanning,
+   transient gateway errors retried per page, "method not found"
+   falls back to the legacy single call for older nodes. Verified
+   live: full devnet walk = 1,035 outputs / 11 pages.
+2. **Resumable scan cursor.** Outputs arrive newest-first; the scan
+   persists the highest output id seen per wallet+network and later
+   scans stop as soon as they reach already-seen ids (usually one
+   page). Found claims merge with persisted pending claims (dedupe by
+   id) instead of replacing them, so an early-stop scan can't drop an
+   older unclaimed transfer.
+3. **Scan UX.** The scan no longer hijacks the full-screen PVAC
+   overlay. The Claims sheet shows live progress ("Scanning… N
+   outputs checked") with a Cancel button; closing the sheet cancels
+   the walk (generation counter checked between pages).
+4. **The stuck "PVAC register running" overlay.** Send flows wrapped
+   registration in a 90 s timeout, but the busy overlay only cleared
+   when the underlying key generation actually finished — so a
+   timeout errored the send while the overlay stayed up for minutes.
+   `_runPvacTask` now owns its timeout: on expiry the UI is released
+   immediately and the native result drains silently in the
+   background. Busy state is a counter, so overlapping tasks can't
+   clear each other's overlay. Timeouts: register 240 s, encrypt /
+   decrypt / stealth proofs 10 min, claim proof 5 min.
+5. **Registration is a step, not a side effect.** Encrypt, Decrypt,
+   Private Send and Claim now run a check-only registration pass
+   (derive + compare, no write). If the key isn't set up on this
+   network, the send stops before any proof work with: "Your
+   encryption key is not set up on this network yet. Open the menu
+   and tap Register PVAC Key once, then try again." — the same model
+   as webcli (409 → run the upgrade as its own action). The overlay
+   text is now stage-aware (key setup no longer claims to be
+   "generating zero-knowledge proofs").
+6. **Background registration backoff.** `registerCurrentPvacInBackground`
+   runs on every refresh; a registration that cannot succeed on the
+   current network re-ran the full keygen on every refresh forever.
+   Failures now back off 30 minutes (the explicit menu action is
+   never gated).
+
+Verification: flutter analyze clean after each step; devnet page
+walk + node methods probed live (above). On-device UI testing is not
+possible in this environment — the flows are verified by code audit
+against the live node behavior.
+
+## 7. Verification (all local, this pass)
+
+- `flutter analyze` — **No issues found** (after every change batch).
+- Native host build with the legacy backend — builds clean;
+  smoke_test.py all green; pubkey byte-identical to v1.2.0 core;
+  cross-core cipher round-trips both directions.
+- CI has NOT run: per Abdurahman's rule, Actions run once, on the final
+  batched commit, when he says "commit".

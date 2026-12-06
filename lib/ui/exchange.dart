@@ -134,12 +134,14 @@ class _ExchangeTabState extends State<ExchangeTab> {
 
 // ── shared helpers ───────────────────────────────────────────────────────────
 
-Future<bool> _confirmWithPin(BuildContext context, String title) async {
+Future<bool> _confirmWithPin(BuildContext context, String title,
+    {String? details}) async {
   final wallet = context.read<WalletController>();
   final confirmed = await showCupertinoDialog<bool>(
     context: context,
     builder: (ctx) => CupertinoAlertDialog(
       title: Text(title),
+      content: details == null ? null : Text(details),
       actions: [
         CupertinoDialogAction(
           onPressed: () => Navigator.pop(ctx, false),
@@ -248,19 +250,268 @@ class _SwapCardState extends State<_SwapCard> {
   bool _octToToken = true;
   bool _busy = false;
 
+  static final BigInt _swapFeeRaw = BigInt.from(100000); // 0.1 OCT
+  static final BigInt _grantFeeRaw = BigInt.from(1000); // 0.001 OCT
+
   @override
   void dispose() {
     _amount.dispose();
     super.dispose();
   }
 
+  BigInt get _octBalanceRaw =>
+      BigInt.from((context.read<WalletController>().publicBalance * 1000000)
+          .floor());
+
+  BigInt get _tokenBalanceRaw =>
+      BigInt.tryParse(context.read<WalletController>().swapTokenBalanceRaw) ??
+      BigInt.zero;
+
+  /// Total OCT the network charges for this direction, in raw units.
+  BigInt get _feeRaw => _octToToken ? _swapFeeRaw : _swapFeeRaw + _grantFeeRaw;
+
+  String? _validationError(WalletController ctrl, BigInt inputRaw) {
+    if (!ctrl.isDevnetSync) return null; // handled by the notice + button
+    final reserveIn = BigInt.tryParse(
+            _octToToken ? ctrl.swapReserveOctRaw : ctrl.swapReserveTokenRaw) ??
+        BigInt.zero;
+    if (reserveIn <= BigInt.zero) return 'Pool unavailable — pull to retry';
+    if (inputRaw <= BigInt.zero) return null;
+    if (_octToToken) {
+      if (inputRaw + _feeRaw > _octBalanceRaw) {
+        return 'Insufficient OCT (amount + 0.1 OCT fee)';
+      }
+    } else {
+      if (inputRaw > _tokenBalanceRaw) return 'Insufficient $kSwapTokenSymbol';
+      if (_feeRaw > _octBalanceRaw) {
+        return 'Insufficient OCT for fees (0.101 OCT)';
+      }
+    }
+    return null;
+  }
+
+  double _priceImpact(WalletController ctrl, BigInt inputRaw) {
+    final reserveIn = BigInt.tryParse(
+            _octToToken ? ctrl.swapReserveOctRaw : ctrl.swapReserveTokenRaw) ??
+        BigInt.zero;
+    if (reserveIn <= BigInt.zero || inputRaw <= BigInt.zero) return 0;
+    final total = inputRaw + reserveIn;
+    return inputRaw.toDouble() / total.toDouble() * 100;
+  }
+
+  void _setMax() {
+    final raw = _octToToken
+        ? (_octBalanceRaw - _feeRaw)
+        : _tokenBalanceRaw;
+    final clamped = raw < BigInt.zero ? BigInt.zero : raw;
+    _amount.text = _fmtRaw(clamped.toString(), 6);
+    setState(() {});
+  }
+
+  void _flip() {
+    HapticFeedback.selectionClick();
+    setState(() => _octToToken = !_octToToken);
+  }
+
+  Future<void> _submit() async {
+    final ctrl = context.read<WalletController>();
+    setState(() => _busy = true);
+    try {
+      // Always price the swap off fresh reserves before asking for the PIN.
+      final fresh = await ctrl.loadSwapData();
+      if (!mounted) return;
+      final inputRaw = _parseUnits6(_amount.text) ?? BigInt.zero;
+      final quote = ctrl.swapQuoteRaw(inputRaw, _octToToken);
+      if (!fresh && quote <= BigInt.zero) {
+        _showMessage(context,
+            'Could not load the pool. Check your connection and try again.');
+        return;
+      }
+      final validation = _validationError(ctrl, inputRaw);
+      if (validation != null) {
+        _showMessage(context, validation);
+        return;
+      }
+      final inSymbol = _octToToken ? 'OCT' : kSwapTokenSymbol;
+      final outSymbol = _octToToken ? kSwapTokenSymbol : 'OCT';
+      final impact = _priceImpact(ctrl, inputRaw);
+      final totalDebit = _octToToken ? inputRaw + _feeRaw : _feeRaw;
+      final details = StringBuffer()
+        ..writeln('You pay: ${_fmtRaw(inputRaw.toString(), 6)} $inSymbol')
+        ..writeln('You receive: ≈ ${_fmtRaw(quote.toString(), 6)} $outSymbol')
+        ..writeln('Price impact: ${impact.toStringAsFixed(2)}%')
+        ..write('Network fee: ${_fmtRaw(_feeRaw.toString(), 6)} OCT');
+      if (_octToToken) {
+        details.write(
+            '\nTotal OCT debit: ${_fmtRaw(totalDebit.toString(), 6)} OCT');
+      }
+      if (!await _confirmWithPin(context, 'Confirm swap',
+          details: details.toString())) {
+        return;
+      }
+      if (!mounted) return;
+      HapticFeedback.mediumImpact();
+      final res = _octToToken
+          ? await ctrl.swapOctToToken(_amount.text.trim())
+          : await ctrl.swapTokenToOct(_amount.text.trim());
+      if (!mounted) return;
+      final err = ctrl.rpc.rpcError(res);
+      if (err == null) {
+        HapticFeedback.mediumImpact();
+        _amount.clear();
+        setState(() {});
+      }
+      _showMessage(
+        context,
+        err != null
+            ? 'Swap failed: $err'
+            : 'Swap submitted: ${ctrl.txHashOf(res) ?? ''}',
+      );
+    } catch (e) {
+      if (mounted) _showMessage(context, 'Swap failed: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _amountPanel({
+    required String label,
+    required String symbol,
+    required String balanceText,
+    required bool editable,
+    String? valueText,
+    VoidCallback? onMax,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1C1C1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(label, style: _labelStyle),
+              const Spacer(),
+              Text(balanceText, style: _labelStyle),
+              if (onMax != null) ...[
+                const SizedBox(width: 8),
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  minimumSize: const Size(0, 0),
+                  onPressed: onMax,
+                  child: Text('MAX',
+                      style: GoogleFonts.outfit(
+                          color: const Color(0xFF0A84FF),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: editable
+                    ? CupertinoTextField(
+                        controller: _amount,
+                        placeholder: '0.0',
+                        keyboardType:
+                            const TextInputType.numberWithOptions(decimal: true),
+                        padding: EdgeInsets.zero,
+                        style: GoogleFonts.outfit(
+                            color: Colors.white,
+                            fontSize: 26,
+                            fontWeight: FontWeight.w600),
+                        placeholderStyle: GoogleFonts.outfit(
+                            color: CupertinoColors.systemGrey, fontSize: 26),
+                        decoration: null,
+                        onChanged: (_) => setState(() {}),
+                      )
+                    : AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 200),
+                        transitionBuilder: (child, animation) =>
+                            FadeTransition(opacity: animation, child: child),
+                        child: Text(
+                          valueText ?? '0.0',
+                          key: ValueKey(valueText),
+                          style: GoogleFonts.outfit(
+                              color: Colors.white,
+                              fontSize: 26,
+                              fontWeight: FontWeight.w600),
+                        ),
+                      ),
+              ),
+              const SizedBox(width: 12),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2C2C2E),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(symbol,
+                    style: GoogleFonts.outfit(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detailRow(String label, String value, {Color? valueColor}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Text(label, style: _labelStyle),
+          const Spacer(),
+          Text(value,
+              style: GoogleFonts.outfit(
+                  color: valueColor ?? Colors.white70, fontSize: 13)),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = context.watch<WalletController>();
-    final inputRaw = _parseRaw(_amount.text);
+    final inputRaw = _parseUnits6(_amount.text) ?? BigInt.zero;
     final quote = ctrl.swapQuoteRaw(inputRaw, _octToToken);
     final inSymbol = _octToToken ? 'OCT' : kSwapTokenSymbol;
     final outSymbol = _octToToken ? kSwapTokenSymbol : 'OCT';
+    final impact = _priceImpact(ctrl, inputRaw);
+    final validation = _validationError(ctrl, inputRaw);
+    final rate = inputRaw > BigInt.zero && quote > BigInt.zero
+        ? quote.toDouble() / inputRaw.toDouble()
+        : null;
+
+    final String buttonLabel;
+    if (_busy) {
+      buttonLabel = 'Swap';
+    } else if (!ctrl.isDevnetSync) {
+      buttonLabel = 'Switch to devnet to swap';
+    } else if (inputRaw <= BigInt.zero) {
+      buttonLabel = 'Enter an amount';
+    } else if (validation != null) {
+      buttonLabel = validation;
+    } else {
+      buttonLabel = 'Swap $inSymbol → $outSymbol';
+    }
+    final canSubmit = !_busy &&
+        ctrl.isDevnetSync &&
+        inputRaw > BigInt.zero &&
+        validation == null;
 
     return _card(children: [
       Row(
@@ -271,6 +522,8 @@ class _SwapCardState extends State<_SwapCard> {
                   fontSize: 18,
                   fontWeight: FontWeight.bold)),
           const Spacer(),
+          if (ctrl.swapReservesStale && !ctrl.isSwapLoading)
+            Text('stale', style: GoogleFonts.outfit(color: const Color(0xFFFF9F0A), fontSize: 12)),
           CupertinoButton(
             padding: EdgeInsets.zero,
             onPressed: ctrl.isSwapLoading ? null : () => ctrl.loadSwapData(),
@@ -280,19 +533,8 @@ class _SwapCardState extends State<_SwapCard> {
           ),
         ],
       ),
-      const SizedBox(height: 4),
-      Text(
-        'Pool: ${_fmtRaw(ctrl.swapReserveOctRaw, 6)} OCT / '
-        '${_fmtRaw(ctrl.swapReserveTokenRaw, 6)} $kSwapTokenSymbol',
-        style: _labelStyle,
-      ),
-      Text(
-        'Your $kSwapTokenSymbol: ${_fmtRaw(ctrl.swapTokenBalanceRaw, 6)} · '
-        'Your OCT: ${ctrl.publicBalance.toStringAsFixed(6)}',
-        style: _labelStyle,
-      ),
       if (!ctrl.isDevnetSync) ...[
-        const SizedBox(height: 12),
+        const SizedBox(height: 8),
         Text(
           'The swap pool from the official client lives on devnet. Switch '
           'to devnet in Settings to trade — mainnet funds are never used here.',
@@ -301,91 +543,110 @@ class _SwapCardState extends State<_SwapCard> {
         ),
       ],
       const SizedBox(height: 16),
-      CupertinoTextField(
-        controller: _amount,
-        placeholder: 'Amount in $inSymbol',
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        padding: const EdgeInsets.all(14),
-        style: GoogleFonts.outfit(color: Colors.white, fontSize: 17),
-        placeholderStyle: GoogleFonts.outfit(color: CupertinoColors.systemGrey),
-        decoration: BoxDecoration(
-          color: const Color(0xFF2C2C2E),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        onChanged: (_) => setState(() {}),
+      _amountPanel(
+        label: 'You pay',
+        symbol: inSymbol,
+        balanceText:
+            'Balance: ${_fmtRaw((_octToToken ? _octBalanceRaw : _tokenBalanceRaw).toString(), 6)}',
+        editable: true,
+        onMax: _setMax,
       ),
-      const SizedBox(height: 10),
       Center(
-        child: CupertinoButton(
-          padding: EdgeInsets.zero,
-          onPressed: () => setState(() => _octToToken = !_octToToken),
-          child: AnimatedRotation(
-            turns: _octToToken ? 0 : 0.5,
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeInOut,
-            child: const Icon(CupertinoIcons.arrow_up_arrow_down, size: 22),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: CupertinoButton(
+            padding: EdgeInsets.zero,
+            onPressed: _flip,
+            child: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1C1C1E),
+                shape: BoxShape.circle,
+                border: Border.all(color: const Color(0xFF0A84FF), width: 1.5),
+              ),
+              child: AnimatedRotation(
+                turns: _octToToken ? 0 : 0.5,
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeInOut,
+                child: const Icon(CupertinoIcons.arrow_up_arrow_down,
+                    size: 18, color: Color(0xFF0A84FF)),
+              ),
+            ),
           ),
         ),
       ),
-      AnimatedSwitcher(
-        duration: const Duration(milliseconds: 200),
-        transitionBuilder: (child, animation) =>
-            FadeTransition(opacity: animation, child: child),
-        child: Text(
-          'You receive ≈ ${_fmtRaw(quote.toString(), 6)} $outSymbol',
-          key: ValueKey('${quote}_$outSymbol'),
-          style: _valueStyle,
-          textAlign: TextAlign.center,
-        ),
+      _amountPanel(
+        label: 'You receive (estimated)',
+        symbol: outSymbol,
+        balanceText:
+            'Balance: ${_fmtRaw((_octToToken ? _tokenBalanceRaw : _octBalanceRaw).toString(), 6)}',
+        editable: false,
+        valueText: _fmtRaw(quote.toString(), 6),
       ),
+      if (inputRaw > BigInt.zero) ...[
+        const SizedBox(height: 14),
+        if (rate != null)
+          _detailRow('Rate',
+              '1 $inSymbol ≈ ${rate.toStringAsFixed(6)} $outSymbol'),
+        _detailRow(
+          'Price impact',
+          '${impact.toStringAsFixed(2)}%',
+          valueColor: impact >= 10
+              ? const Color(0xFFFF453A)
+              : impact >= 3
+                  ? const Color(0xFFFF9F0A)
+                  : const Color(0xFF32D74B),
+        ),
+        _detailRow('Network fee', '${_fmtRaw(_feeRaw.toString(), 6)} OCT'),
+        _detailRow(
+            'Pool',
+            '${_fmtRaw(ctrl.swapReserveOctRaw, 6)} OCT / '
+            '${_fmtRaw(ctrl.swapReserveTokenRaw, 6)} $kSwapTokenSymbol'),
+        if (impact >= 10)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              'High price impact — this trade moves the pool price a lot. '
+              'Consider a smaller amount.',
+              style: GoogleFonts.outfit(
+                  color: const Color(0xFFFF453A), fontSize: 13),
+            ),
+          ),
+        if (validation != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(validation,
+                style: GoogleFonts.outfit(
+                    color: const Color(0xFFFF453A), fontSize: 13)),
+          ),
+      ],
       const SizedBox(height: 16),
       CupertinoButton.filled(
-        onPressed: (_busy || !ctrl.isDevnetSync || inputRaw <= BigInt.zero)
-            ? null
-            : () async {
-                if (!await _confirmWithPin(context,
-                    'Swap ${_amount.text} $inSymbol for $outSymbol?')) {
-                  return;
-                }
-                HapticFeedback.mediumImpact();
-                setState(() => _busy = true);
-                final res = _octToToken
-                    ? await ctrl.swapOctToToken(_amount.text.trim())
-                    : await ctrl.swapTokenToOct(_amount.text.trim());
-                setState(() => _busy = false);
-                if (!context.mounted) return;
-                final err = ctrl.rpc.rpcError(res);
-                _showMessage(
-                  context,
-                  err != null
-                      ? 'Swap failed: $err'
-                      : 'Swap submitted: ${ctrl.txHashOf(res) ?? ''}',
-                );
-                if (err == null) _amount.clear();
-              },
+        onPressed: canSubmit ? _submit : null,
         child: _busy
-            ? const CupertinoActivityIndicator()
-            : Text('Swap $inSymbol → $outSymbol'),
+            ? const CupertinoActivityIndicator(color: CupertinoColors.white)
+            : Text(buttonLabel),
       ),
     ]);
   }
 
-  BigInt _parseRaw(String human) {
-    final parts = human.trim().split('.');
-    if (parts.isEmpty || parts[0].isEmpty && (parts.length < 2)) {
-      return BigInt.zero;
-    }
-    try {
-      final whole = parts[0].isEmpty ? BigInt.zero : BigInt.parse(parts[0]);
-      var frac = parts.length > 1 ? parts[1] : '';
-      if (frac.length > 6) frac = frac.substring(0, 6);
-      frac = frac.padRight(6, '0');
-      return whole * BigInt.from(1000000) + BigInt.parse(frac);
-    } catch (_) {
-      return BigInt.zero;
-    }
-  }
 }
+
+/// Parses a human amount (up to 6 decimals) into raw micro-units.
+/// Returns null for malformed input ("1.2.3", letters, 7+ decimals) —
+/// one shared parser for the Swap and Bridge cards.
+BigInt? _parseUnits6(String human) {
+  final text = human.trim();
+  if (!RegExp(r'^\d*\.?\d{0,6}$').hasMatch(text)) return null;
+  if (text.isEmpty || text == '.') return null;
+  final parts = text.split('.');
+  final whole = parts[0].isEmpty ? BigInt.zero : BigInt.parse(parts[0]);
+  var frac = parts.length > 1 ? parts[1] : '';
+  frac = frac.padRight(6, '0');
+  return whole * BigInt.from(1000000) +
+      (frac.isEmpty ? BigInt.zero : BigInt.parse(frac));
+}
+
 
 // ── Bridge ───────────────────────────────────────────────────────────────────
 
@@ -407,6 +668,63 @@ class _BridgeCardState extends State<_BridgeCard> {
     _amount.dispose();
     super.dispose();
   }
+
+  Future<void> _submit() async {
+    final ctrl = context.read<WalletController>();
+    final recipient = _recipient.text.trim();
+    final amountText = _amount.text.trim();
+    // Validate before the PIN prompt so mistakes never cost a PIN entry
+    // or an on-chain failure.
+    if (!RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(recipient)) {
+      _showMessage(context, 'Enter a valid Ethereum address (0x…).');
+      return;
+    }
+    final amountRaw = _parseUnits6(amountText);
+    if (amountRaw == null || amountRaw <= BigInt.zero) {
+      _showMessage(context, 'Enter a valid amount.');
+      return;
+    }
+    final feeRaw = BigInt.parse(kBridgeFeeOu);
+    final balanceRaw =
+        BigInt.from((ctrl.publicBalance * 1000000).floor());
+    if (amountRaw + feeRaw > balanceRaw) {
+      _showMessage(context,
+          'Insufficient OCT (amount + ${_fmtRaw(feeRaw.toString(), 6)} OCT fee).');
+      return;
+    }
+    final details = 'Lock: ${_fmtRaw(amountRaw.toString(), 6)} OCT\n'
+        'To: $recipient\n'
+        'Network fee: ${_fmtRaw(feeRaw.toString(), 6)} OCT\n'
+        'Total debit: ${_fmtRaw((amountRaw + feeRaw).toString(), 6)} OCT';
+    if (!await _confirmWithPin(context, 'Bridge OCT → wOCT',
+        details: details)) {
+      return;
+    }
+    if (!mounted) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _busy = true);
+    try {
+      final res = await ctrl.bridgeLockToEth(recipient, amountText);
+      if (!mounted) return;
+      final err = ctrl.rpc.rpcError(res);
+      if (err == null) {
+        HapticFeedback.mediumImpact();
+        _amount.clear();
+      }
+      _showMessage(
+        context,
+        err != null
+            ? 'Bridge failed: $err'
+            : 'OCT locked. Track the claim below — it becomes '
+                'claimable once the bridge header lands on Ethereum.',
+      );
+    } catch (e) {
+      if (mounted) _showMessage(context, 'Bridge failed: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
 
   @override
   Widget build(BuildContext context) {
@@ -458,29 +776,7 @@ class _BridgeCardState extends State<_BridgeCard> {
       ),
       const SizedBox(height: 16),
       CupertinoButton.filled(
-        onPressed: (_busy || ctrl.isDevnetSync)
-            ? null
-            : () async {
-                if (!await _confirmWithPin(context,
-                    'Lock ${_amount.text} OCT for ${_recipient.text.trim()} on Ethereum?')) {
-                  return;
-                }
-                HapticFeedback.mediumImpact();
-                setState(() => _busy = true);
-                final res = await ctrl.bridgeLockToEth(
-                    _recipient.text.trim(), _amount.text.trim());
-                setState(() => _busy = false);
-                if (!context.mounted) return;
-                final err = ctrl.rpc.rpcError(res);
-                _showMessage(
-                  context,
-                  err != null
-                      ? 'Bridge failed: $err'
-                      : 'OCT locked. Track the claim below — it becomes '
-                          'claimable once the bridge header lands on Ethereum.',
-                );
-                if (err == null) _amount.clear();
-              },
+        onPressed: (_busy || ctrl.isDevnetSync) ? null : _submit,
         child: _busy
             ? const CupertinoActivityIndicator()
             : const Text('Lock & Bridge'),
@@ -635,9 +931,16 @@ class _ContactsCardState extends State<_ContactsCard> {
       const SizedBox(height: 12),
       CupertinoButton.filled(
         onPressed: () async {
-          await ctrl.addContact(_name.text, _address.text);
-          _name.clear();
-          _address.clear();
+          final saved = await ctrl.addContact(_name.text, _address.text);
+          if (!context.mounted) return;
+          if (saved) {
+            HapticFeedback.lightImpact();
+            _name.clear();
+            _address.clear();
+          } else {
+            _showMessage(context,
+                'Enter a name and a valid Octra address (starts with "oct").');
+          }
         },
         child: const Text('Save contact'),
       ),

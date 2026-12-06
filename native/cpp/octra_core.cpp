@@ -631,6 +631,12 @@ char* octra_core_version() {
         {"bridge", "cpp-ffi"},
         {"pvac", "webcli-native-c-api"},
         {"webcli", "0.05.01-alpha"},
+        // The mainnet node currently accepts only the legacy v1 PVAC key
+        // profile (see docs/pvac-key-upgrade-cli.md). The native core is
+        // therefore built against native/vendor/webcli-legacy; the synced
+        // upstream tree stays in native/vendor/webcli for the switch back
+        // once the node deploys the extended profile.
+        {"pvac_profile", "legacy-v1"},
     });
 }
 
@@ -641,6 +647,7 @@ char* octra_core_health() {
         {"mode", "native-pvac"},
         {"server", false},
         {"pvac_available", true},
+        {"pvac_profile", "legacy-v1"},
         {"aes_kat_hex", hex_encode(kat, sizeof(kat))},
     });
 }

@@ -63,9 +63,18 @@ String _friendlyError(Object error) {
   return text.isEmpty ? 'Something went wrong. Please try again.' : text;
 }
 
+Timer? _clipboardClearTimer;
+
+/// Copies a value and wipes the clipboard after 45 seconds, matching the
+/// auto-clear the setup flow applies to secrets — copied addresses and
+/// hashes should not linger for other apps either.
 void _copyToClipboard(String value) {
   Clipboard.setData(ClipboardData(text: value));
   HapticFeedback.lightImpact();
+  _clipboardClearTimer?.cancel();
+  _clipboardClearTimer = Timer(const Duration(seconds: 45), () {
+    Clipboard.setData(const ClipboardData(text: ''));
+  });
 }
 
 Future<bool> _confirmWalletAction(BuildContext context) async {
@@ -100,10 +109,37 @@ Future<bool> _confirmFeeAndSecurity(
   required String feeOperation,
   String? amountLabel,
   double? publicAmount,
+  int feeCount = 1,
 }) async {
   final wallet = context.read<WalletController>();
   final feeRaw = await wallet.recommendedFeeRaw(feeOperation);
-  final feeOct = (int.tryParse(feeRaw) ?? 0) / _octMicro;
+  final feeOct = ((int.tryParse(feeRaw) ?? 0) / _octMicro) * feeCount;
+  if (!context.mounted) return false;
+
+  // Catch the hopeless case before the confirm dialog: a public spend whose
+  // amount + fee exceeds the public balance can only fail at the node.
+  if (publicAmount != null &&
+      feeOct > 0 &&
+      publicAmount + feeOct > wallet.publicBalance + 0.000001) {
+    await showCupertinoDialog<void>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Insufficient Balance'),
+        content: Text(
+            'This needs ${_formatOct(publicAmount + feeOct)} OCT including '
+            'the network fee, but your public balance is '
+            '${_formatOct(wallet.publicBalance)} OCT.'),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+    return false;
+  }
+
   final totalLabel = publicAmount == null
       ? null
       : '${(publicAmount + feeOct).toStringAsFixed(6).replaceFirst(RegExp(r'\.?0+$'), '')} OCT';
@@ -116,7 +152,9 @@ Future<bool> _confirmFeeAndSecurity(
       content: Column(
         children: [
           if (amountLabel != null) Text('Amount: $amountLabel'),
-          Text('Network fee: ${wallet.formatFeeRaw(feeRaw)}'),
+          Text(feeCount > 1
+              ? 'Network fee: ${wallet.formatFeeRaw(feeRaw)} × $feeCount'
+              : 'Network fee: ${wallet.formatFeeRaw(feeRaw)}'),
           if (totalLabel != null) Text('Total public cost: $totalLabel'),
         ],
       ),
@@ -430,8 +468,9 @@ class _PvacBusyOverlayState extends State<_PvacBusyOverlay> {
                             ),
                             const SizedBox(height: 10),
                             Text(
-                              'Generating zero-knowledge proofs on this device. '
-                              'This can take a few minutes — keep the app open.',
+                              wallet.pvacStatusHint ??
+                                  'Generating zero-knowledge proofs on this device. '
+                                      'This can take a few minutes — keep the app open.',
                               textAlign: TextAlign.center,
                               style: GoogleFonts.outfit(
                                 color: Colors.white70,
@@ -671,7 +710,10 @@ class _DashboardTabState extends State<DashboardTab> {
           const SizedBox(height: 16),
           TweenAnimationBuilder<double>(
             key: ValueKey('balance-$title'),
-            tween: Tween(begin: 0, end: balance),
+            // No begin: TweenAnimationBuilder then animates from the
+            // previously shown value instead of restarting at 0 on every
+            // refresh (the Portfolio total card already works this way).
+            tween: Tween(end: balance),
             duration: const Duration(milliseconds: 600),
             curve: Curves.easeOutCubic,
             builder: (context, value, _) => Text(
@@ -1129,7 +1171,10 @@ class _DashboardTabState extends State<DashboardTab> {
                     }
 
                     final w = walletCtrl.wallets[idx];
-                    final isSelected = w == walletCtrl.currentWallet;
+                    // Compare by address, not identity: Wallet has no ==
+                    // override and repaired wallets are new instances.
+                    final isSelected =
+                        w.address == walletCtrl.currentWallet?.address;
                     return CupertinoButton(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 16, vertical: 8),
@@ -1721,6 +1766,7 @@ class _DashboardTabState extends State<DashboardTab> {
                                 amountLabel:
                                     '$totalAmount OCT across ${recipients.length} recipient(s)',
                                 publicAmount: totalAmount,
+                                feeCount: recipients.length,
                               );
                               if (!confirmed) {
                                 setState(() {
@@ -1771,11 +1817,18 @@ class _DashboardTabState extends State<DashboardTab> {
 
   Future<void> _registerPvacKey(BuildContext context) async {
     final wallet = context.read<WalletController>();
-    wallet.registerCurrentPvacInBackground();
-    if (context.mounted) {
+    final ok = await wallet.ensurePvacRegisteredShared(showProgress: true);
+    if (!context.mounted) return;
+    if (ok) {
       _showResultDialog(
         context,
-        'PVAC registration is running in the background. It is required once per wallet address.',
+        'PVAC key is registered. Private features are ready.',
+        isError: false,
+      );
+    } else {
+      _showResultDialog(
+        context,
+        wallet.lastPvacRegistrationError ?? 'PVAC registration failed',
       );
     }
   }
@@ -2019,11 +2072,26 @@ class _StealthClaimsSheetState extends State<_StealthClaimsSheet> {
   String? _error;
   List<Map<String, dynamic>> _claims = const [];
   final Set<String> _claiming = {};
+  late final WalletController _wallet;
 
   @override
   void initState() {
     super.initState();
     _scan();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _wallet = context.read<WalletController>();
+  }
+
+  @override
+  void dispose() {
+    // Leaving the sheet stops the page walk instead of letting it run
+    // on in the background.
+    _wallet.cancelStealthScan();
+    super.dispose();
   }
 
   Future<void> _scan() async {
@@ -2042,7 +2110,7 @@ class _StealthClaimsSheetState extends State<_StealthClaimsSheet> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = _friendlyError(e);
         _loading = false;
       });
     }
@@ -2078,7 +2146,7 @@ class _StealthClaimsSheetState extends State<_StealthClaimsSheet> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = _friendlyError(e);
       });
     } finally {
       if (mounted) {
@@ -2132,7 +2200,31 @@ class _StealthClaimsSheetState extends State<_StealthClaimsSheet> {
             const SizedBox(height: 20),
             Expanded(
               child: _loading
-                  ? const Center(child: CupertinoActivityIndicator())
+                  ? Consumer<WalletController>(
+                      builder: (context, ctrl, _) => Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CupertinoActivityIndicator(radius: 14),
+                            const SizedBox(height: 16),
+                            Text(
+                              ctrl.stealthScanChecked > 0
+                                  ? 'Scanning… ${ctrl.stealthScanChecked} outputs checked'
+                                  : 'Scanning stealth outputs…',
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                            const SizedBox(height: 12),
+                            CupertinoButton(
+                              padding: EdgeInsets.zero,
+                              onPressed: () {
+                                ctrl.cancelStealthScan();
+                              },
+                              child: const Text('Cancel scan'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
                   : _claims.isEmpty
                       ? const _EmptyState(
                           icon: CupertinoIcons.tray,
@@ -2242,7 +2334,7 @@ class _TokensSheetState extends State<_TokensSheet> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = _friendlyError(e);
         _loading = false;
       });
     }
@@ -2391,6 +2483,8 @@ class _TokensSheetState extends State<_TokensSheet> {
         ),
       ),
     );
+    toController.dispose();
+    amountController.dispose();
     if (mounted) await _load();
   }
 
@@ -2777,17 +2871,16 @@ class _TransactionDetailsSheetState extends State<_TransactionDetailsSheet> {
   Future<void> _fetch() async {
     final wallet = context.read<WalletController>();
     final hash = widget.initialTx['hash'];
-    if (hash != null && hash.isNotEmpty) {
-      final res = await wallet.getTransactionFullDetails(hash);
-      if (mounted) {
-        setState(() {
-          if (res != null) {
-            fullTx = res;
-          }
-          loading = false;
-        });
+    try {
+      if (hash != null && hash.isNotEmpty) {
+        final res = await wallet.getTransactionFullDetails(hash);
+        if (mounted && res != null) {
+          setState(() => fullTx = res);
+        }
       }
-    } else {
+    } catch (_) {
+      // Keep showing the list-level data; the spinner must still stop.
+    } finally {
       if (mounted) setState(() => loading = false);
     }
   }

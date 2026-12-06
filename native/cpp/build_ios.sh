@@ -18,6 +18,9 @@ fi
 
 IOS_MIN_VERSION="${IOS_MIN_VERSION:-13.0}"
 
+# Extended profile stack (symbol-renamed; see ext_defs.sh).
+source "$SCRIPT_DIR/ext_defs.sh"
+
 build_sdk() {
   local sdk="$1"
   local arch="$2"
@@ -65,9 +68,31 @@ build_sdk() {
     -c "$WEBCLI_DIR/pvac/pvac_c_api.cpp" \
     -o "$out_dir/pvac_c_api.o"
 
+  "$cxx" -std=c++17 -O2 -fPIC -arch "$arch" -target "$target" \
+    -mios-version-min="$IOS_MIN_VERSION" -isysroot "$sdk_path" \
+    -I"$EXT_DIR" \
+    -I"$EXT_DIR/lib" \
+    -I"$EXT_DIR/pvac" \
+    -I"$EXT_DIR/pvac/include" \
+    -I"$OPENSSL_IOS_INCLUDE" \
+    -c "$SCRIPT_DIR/octra_core.cpp" $EXT_DEFS \
+    -o "$out_dir/octra_core_ext.o"
+
+  "$cxx" -std=c++17 -O2 -fPIC -arch "$arch" -target "$target" \
+    -mios-version-min="$IOS_MIN_VERSION" -isysroot "$sdk_path" \
+    -I"$EXT_DIR" \
+    -I"$EXT_DIR/lib" \
+    -I"$EXT_DIR/pvac" \
+    -I"$EXT_DIR/pvac/include" \
+    -I"$OPENSSL_IOS_INCLUDE" \
+    -c "$EXT_DIR/pvac/pvac_c_api.cpp" $EXT_DEFS \
+    -o "$out_dir/pvac_c_api_ext.o"
+
   "$libtool" -static \
     "$out_dir/octra_core.o" \
     "$out_dir/pvac_c_api.o" \
+    "$out_dir/octra_core_ext.o" \
+    "$out_dir/pvac_c_api_ext.o" \
     "$out_dir/tweetnacl.o" \
     "$out_dir/randombytes.o" \
     -o "$out_dir/liboctra_core.a"

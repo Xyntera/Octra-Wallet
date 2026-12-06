@@ -22,7 +22,14 @@ abstract class OctraCoreBridge {
     int offset,
   });
   Future<Map<String, dynamic>> txDetails(String hash);
-  Future<Map<String, dynamic>> executePrivacyOperation(Map<String, dynamic> payload);
+  /// Runs a privacy operation on the PVAC stack for [profile]
+  /// ('legacy' for mainnet, 'extended' for devnet — the two networks
+  /// currently require different key formats; both stacks ship in the
+  /// native library and the controller routes per active network).
+  Future<Map<String, dynamic>> executePrivacyOperation(
+    Map<String, dynamic> payload, {
+    String profile = 'legacy',
+  });
   Future<Map<String, dynamic>> recommendFee(String operationType, int recipientCount);
   Future<List<dynamic>> scanStealthInbox(String address);
   Future<Map<String, dynamic>> importToken(String contractAddress);
@@ -50,6 +57,8 @@ class FfiOctraCoreBridge implements OctraCoreBridge {
   late final _HistoryFnDart _historySnapshot;
   late final _OneStringFnDart _txDetails;
   late final _OneStringFnDart _executePrivacyOperation;
+  _OneStringFnDart? _executePrivacyOperationExt;
+  _FreeStringDart? _freeStringExt;
   late final _OneStringFnDart _recommendFee;
   late final _OneStringFnDart _scanStealthInbox;
   late final _OneStringFnDart _importToken;
@@ -82,6 +91,21 @@ class FfiOctraCoreBridge implements OctraCoreBridge {
     _freeString = _lib.lookupFunction<_FreeStringNative, _FreeStringDart>(
       'octra_core_free_string',
     );
+    // The extended stack is optional at lookup time so an older
+    // single-profile library still loads; asking for the extended
+    // profile then returns an explicit error instead of crashing.
+    try {
+      _executePrivacyOperationExt =
+          _lib.lookupFunction<_OneStringFnNative, _OneStringFnDart>(
+        'octra_core_ext_execute_privacy_operation',
+      );
+      _freeStringExt = _lib.lookupFunction<_FreeStringNative, _FreeStringDart>(
+        'octra_core_ext_free_string',
+      );
+    } catch (_) {
+      _executePrivacyOperationExt = null;
+      _freeStringExt = null;
+    }
   }
 
   static FfiOctraCoreBridge? tryLoad() {
@@ -198,7 +222,21 @@ class FfiOctraCoreBridge implements OctraCoreBridge {
   }
 
   @override
-  Future<Map<String, dynamic>> executePrivacyOperation(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> executePrivacyOperation(
+    Map<String, dynamic> payload, {
+    String profile = 'legacy',
+  }) async {
+    if (profile == 'extended') {
+      final ext = _executePrivacyOperationExt;
+      if (ext == null) {
+        return {
+          'ok': false,
+          'error': 'Extended PVAC profile is not available in this build',
+        };
+      }
+      return _callWithString(ext, jsonEncode(payload),
+          freeFn: _freeStringExt ?? _freeString);
+    }
     return _callWithString(_executePrivacyOperation, jsonEncode(payload));
   }
 
@@ -228,16 +266,17 @@ class FfiOctraCoreBridge implements OctraCoreBridge {
     return _readJson(fn());
   }
 
-  Map<String, dynamic> _callWithString(_OneStringFnDart fn, String value) {
+  Map<String, dynamic> _callWithString(_OneStringFnDart fn, String value,
+      {_FreeStringDart? freeFn}) {
     final valuePtr = value.toNativeUtf8();
     try {
-      return _readJson(fn(valuePtr));
+      return _readJson(fn(valuePtr), freeFn: freeFn);
     } finally {
       calloc.free(valuePtr);
     }
   }
 
-  Map<String, dynamic> _readJson(Pointer<Utf8> ptr) {
+  Map<String, dynamic> _readJson(Pointer<Utf8> ptr, {_FreeStringDart? freeFn}) {
     if (ptr == nullptr) {
       return {'ok': false, 'error': 'native core returned null'};
     }
@@ -248,7 +287,7 @@ class FfiOctraCoreBridge implements OctraCoreBridge {
           ? decoded
           : {'ok': false, 'error': 'native core returned non-object json'};
     } finally {
-      _freeString(ptr);
+      (freeFn ?? _freeString)(ptr);
     }
   }
 }
@@ -298,7 +337,10 @@ class NoopOctraCoreBridge implements OctraCoreBridge {
   }
 
   @override
-  Future<Map<String, dynamic>> executePrivacyOperation(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> executePrivacyOperation(
+    Map<String, dynamic> payload, {
+    String profile = 'legacy',
+  }) async {
     throw _unavailable();
   }
 

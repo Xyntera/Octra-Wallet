@@ -8,6 +8,9 @@ class PvacOperations {
   final OctraCoreBridge core;
   final Random _random;
 
+  /// Active PVAC key profile ('legacy' | 'extended'); see PvacWorker.
+  String pvacProfile = 'legacy';
+
   PvacOperations(this.core, {Random? random}) : _random = random ?? Random.secure();
 
   Future<Map<String, dynamic>> registerPubkey({
@@ -137,7 +140,8 @@ class PvacOperations {
       throw StateError('Octra native core is not available');
     }
 
-    final result = await core.executePrivacyOperation(payload);
+    final result =
+        await core.executePrivacyOperation(payload, profile: pvacProfile);
     if (result['ok'] != true) {
       throw StateError((result['error'] ?? 'PVAC operation failed').toString());
     }

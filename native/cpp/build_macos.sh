@@ -23,6 +23,9 @@ fi
 
 mkdir -p "$OUT_DIR"
 
+# Extended profile stack (symbol-renamed; see ext_defs.sh).
+source "$SCRIPT_DIR/ext_defs.sh"
+
 clang -O2 -fPIC -arch "$MACOS_ARCH" \
   -c "$WEBCLI_DIR/lib/tweetnacl.c" \
   -o "$OUT_DIR/tweetnacl.o"
@@ -31,9 +34,35 @@ clang -O2 -fPIC -arch "$MACOS_ARCH" \
   -c "$WEBCLI_DIR/lib/randombytes.c" \
   -o "$OUT_DIR/randombytes.o"
 
+clang++ -std=c++17 -O2 -fPIC -arch "$MACOS_ARCH" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
+  -c "$SCRIPT_DIR/octra_core.cpp" \
+  -I"$WEBCLI_DIR" -I"$WEBCLI_DIR/lib" -I"$WEBCLI_DIR/pvac" -I"$WEBCLI_DIR/pvac/include" \
+  -I"$OPENSSL_PREFIX/include" \
+  -o "$OUT_DIR/octra_core.o"
+
+clang++ -std=c++17 -O2 -fPIC -arch "$MACOS_ARCH" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
+  -c "$WEBCLI_DIR/pvac/pvac_c_api.cpp" \
+  -I"$WEBCLI_DIR" -I"$WEBCLI_DIR/lib" -I"$WEBCLI_DIR/pvac" -I"$WEBCLI_DIR/pvac/include" \
+  -I"$OPENSSL_PREFIX/include" \
+  -o "$OUT_DIR/pvac_c_api.o"
+
+clang++ -std=c++17 -O2 -fPIC -arch "$MACOS_ARCH" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
+  -c "$SCRIPT_DIR/octra_core.cpp" $EXT_DEFS \
+  -I"$EXT_DIR" -I"$EXT_DIR/lib" -I"$EXT_DIR/pvac" -I"$EXT_DIR/pvac/include" \
+  -I"$OPENSSL_PREFIX/include" \
+  -o "$OUT_DIR/octra_core_ext.o"
+
+clang++ -std=c++17 -O2 -fPIC -arch "$MACOS_ARCH" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
+  -c "$EXT_DIR/pvac/pvac_c_api.cpp" $EXT_DEFS \
+  -I"$EXT_DIR" -I"$EXT_DIR/lib" -I"$EXT_DIR/pvac" -I"$EXT_DIR/pvac/include" \
+  -I"$OPENSSL_PREFIX/include" \
+  -o "$OUT_DIR/pvac_c_api_ext.o"
+
 clang++ -std=c++17 -O2 -fPIC -arch "$MACOS_ARCH" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} -dynamiclib \
-  "$SCRIPT_DIR/octra_core.cpp" \
-  "$WEBCLI_DIR/pvac/pvac_c_api.cpp" \
+  "$OUT_DIR/octra_core.o" \
+  "$OUT_DIR/pvac_c_api.o" \
+  "$OUT_DIR/octra_core_ext.o" \
+  "$OUT_DIR/pvac_c_api_ext.o" \
   "$OUT_DIR/tweetnacl.o" \
   "$OUT_DIR/randombytes.o" \
   -I"$WEBCLI_DIR" \

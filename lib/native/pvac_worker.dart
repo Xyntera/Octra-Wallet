@@ -11,6 +11,12 @@ class PvacWorker {
   bool _draining = false;
   final Random _random;
 
+  /// Active PVAC key profile ('legacy' | 'extended'), kept in sync
+  /// with the selected network by WalletController. Injected into
+  /// every queued payload; the isolate-side runner strips it and
+  /// routes the call to the matching native stack.
+  String pvacProfile = 'legacy';
+
   PvacWorker({Random? random}) : _random = random ?? Random.secure();
 
   Future<Map<String, dynamic>> registerPubkey({
@@ -121,7 +127,9 @@ class PvacWorker {
     required Duration timeout,
   }) {
     final completer = Completer<Map<String, dynamic>>();
-    _queue.add(_QueuedPvacTask(payload: payload, timeout: timeout, completer: completer));
+    final routed = Map<String, dynamic>.from(payload)
+      ..['pvac_profile'] = pvacProfile;
+    _queue.add(_QueuedPvacTask(payload: routed, timeout: timeout, completer: completer));
     _drainQueue();
     return completer.future;
   }
@@ -252,7 +260,9 @@ Future<Map<String, dynamic>> _executePvac(Map<String, dynamic> payload) async {
         core.unavailableReason ?? 'Octra native core is not available');
   }
 
-  final result = await core.executePrivacyOperation(payload);
+  final routed = Map<String, dynamic>.from(payload);
+  final profile = routed.remove('pvac_profile')?.toString() ?? 'legacy';
+  final result = await core.executePrivacyOperation(routed, profile: profile);
   if (result['ok'] != true) {
     throw StateError((result['error'] ?? 'PVAC operation failed').toString());
   }

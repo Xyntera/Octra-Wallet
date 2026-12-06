@@ -25,6 +25,15 @@ extern "C" {
 
 using json = nlohmann::json;
 
+// Which PVAC key profile this translation unit's stack implements.
+// The app ships BOTH profiles in one library (see native/cpp/README
+// notes in the build scripts): the default build is the legacy stack,
+// and the extended stack is compiled from the same source with
+// OCTRA_PVAC_PROFILE / symbol renames so the two never collide.
+#ifndef OCTRA_PVAC_PROFILE
+#define OCTRA_PVAC_PROFILE "legacy-v1"
+#endif
+
 namespace {
 
 constexpr const char* kHfhePrefix = "hfhe_v1|";
@@ -631,12 +640,13 @@ char* octra_core_version() {
         {"bridge", "cpp-ffi"},
         {"pvac", "webcli-native-c-api"},
         {"webcli", "0.05.01-alpha"},
-        // The mainnet node currently accepts only the legacy v1 PVAC key
-        // profile (see docs/pvac-key-upgrade-cli.md). The native core is
-        // therefore built against native/vendor/webcli-legacy; the synced
-        // upstream tree stays in native/vendor/webcli for the switch back
-        // once the node deploys the extended profile.
-        {"pvac_profile", "legacy-v1"},
+        // The two live networks currently require different PVAC key
+        // profiles (see docs/pvac-key-upgrade-cli.md): mainnet accepts
+        // only legacy-v1 keys, devnet runs the extended profile. Both
+        // stacks ship in this library; the Dart layer routes each
+        // privacy operation to the profile of the active network.
+        {"pvac_profile", OCTRA_PVAC_PROFILE},
+        {"pvac_profiles", {"legacy-v1", "extended-v2"}},
     });
 }
 
@@ -647,7 +657,7 @@ char* octra_core_health() {
         {"mode", "native-pvac"},
         {"server", false},
         {"pvac_available", true},
-        {"pvac_profile", "legacy-v1"},
+        {"pvac_profile", OCTRA_PVAC_PROFILE},
         {"aes_kat_hex", hex_encode(kat, sizeof(kat))},
     });
 }

@@ -16,6 +16,9 @@ if [[ -z "${OPENSSL_ANDROID_INCLUDE:-}" || -z "${OPENSSL_ANDROID_LIB_DIR:-}" ]];
   exit 1
 fi
 
+# Extended profile stack (symbol-renamed; see ext_defs.sh).
+source "$SCRIPT_DIR/ext_defs.sh"
+
 API="${ANDROID_API:-24}"
 HOST_TAG="${ANDROID_HOST_TAG:-linux-x86_64}"
 TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG/bin"
@@ -50,9 +53,35 @@ build_abi() {
     -c "$WEBCLI_DIR/lib/randombytes.c" \
     -o "$obj_dir/randombytes.o"
 
+  "$compiler" -std=c++17 -O2 $arch_flags -fPIC \
+    -c "$SCRIPT_DIR/octra_core.cpp" \
+    -I"$WEBCLI_DIR" -I"$WEBCLI_DIR/lib" -I"$WEBCLI_DIR/pvac" -I"$WEBCLI_DIR/pvac/include" \
+    -I"$OPENSSL_ANDROID_INCLUDE" \
+    -o "$obj_dir/octra_core.o"
+
+  "$compiler" -std=c++17 -O2 $arch_flags -fPIC \
+    -c "$WEBCLI_DIR/pvac/pvac_c_api.cpp" \
+    -I"$WEBCLI_DIR" -I"$WEBCLI_DIR/lib" -I"$WEBCLI_DIR/pvac" -I"$WEBCLI_DIR/pvac/include" \
+    -I"$OPENSSL_ANDROID_INCLUDE" \
+    -o "$obj_dir/pvac_c_api.o"
+
+  "$compiler" -std=c++17 -O2 $arch_flags -fPIC \
+    -c "$SCRIPT_DIR/octra_core.cpp" $EXT_DEFS \
+    -I"$EXT_DIR" -I"$EXT_DIR/lib" -I"$EXT_DIR/pvac" -I"$EXT_DIR/pvac/include" \
+    -I"$OPENSSL_ANDROID_INCLUDE" \
+    -o "$obj_dir/octra_core_ext.o"
+
+  "$compiler" -std=c++17 -O2 $arch_flags -fPIC \
+    -c "$EXT_DIR/pvac/pvac_c_api.cpp" $EXT_DEFS \
+    -I"$EXT_DIR" -I"$EXT_DIR/lib" -I"$EXT_DIR/pvac" -I"$EXT_DIR/pvac/include" \
+    -I"$OPENSSL_ANDROID_INCLUDE" \
+    -o "$obj_dir/pvac_c_api_ext.o"
+
   "$compiler" -std=c++17 -O2 $arch_flags -fPIC -shared \
-    "$SCRIPT_DIR/octra_core.cpp" \
-    "$WEBCLI_DIR/pvac/pvac_c_api.cpp" \
+    "$obj_dir/octra_core.o" \
+    "$obj_dir/pvac_c_api.o" \
+    "$obj_dir/octra_core_ext.o" \
+    "$obj_dir/pvac_c_api_ext.o" \
     "$obj_dir/tweetnacl.o" \
     "$obj_dir/randombytes.o" \
     -I"$WEBCLI_DIR" \

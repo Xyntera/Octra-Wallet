@@ -103,6 +103,16 @@ class WalletController extends ChangeNotifier {
   String _devnetExplorerBaseUrlCache = _devnetExplorerUrl;
   bool get isDevnetSync => _networkProfileCache == 'devnet';
   bool get isMainnetSync => _networkProfileCache != 'devnet';
+
+  /// PVAC key profile for the active network. The networks currently
+  /// run different node generations: mainnet accepts only legacy-v1
+  /// keys, devnet runs the extended profile. Both stacks ship in the
+  /// native core; every privacy operation routes through this.
+  String get activePvacProfile => isDevnetSync ? 'extended' : 'legacy';
+
+  void _syncPvacProfile() {
+    pvacWorker.pvacProfile = activePvacProfile;
+  }
   String get networkProfileSync => _networkProfileCache;
   String get activeNetworkLabelSync => isDevnetSync ? 'Devnet' : 'Mainnet';
   String get mainnetRpcBaseUrlSync => _mainnetRpcBaseUrlCache;
@@ -164,6 +174,7 @@ class WalletController extends ChangeNotifier {
     }
 
     rpc = RpcClient(baseUrl: rpcBaseUrlSync);
+    _syncPvacProfile();
     await _storage.write(key: 'network_profile', value: _networkProfileCache);
     await _storage.write(
         key: 'mainnet_rpc_base_url', value: _mainnetRpcBaseUrlCache);
@@ -987,6 +998,7 @@ class WalletController extends ChangeNotifier {
   /// REFRESH ALL DATA
   Future<void> refresh() async {
     if (currentWallet == null) return;
+    _syncPvacProfile();
     final wallet = currentWallet!; // Use local var for thread safetyish
     final refreshId = ++_refreshSerial;
     isLoading = true;
@@ -2638,11 +2650,14 @@ class WalletController extends ChangeNotifier {
       // Run fheDecrypt directly via nativeCore (not through the serial PVAC
       // worker queue) so it is never blocked behind a queued registerPubkey.
       // fheDecrypt is fast (<500 ms) so a brief main-isolate call is fine.
-      final decrypted = await nativeCore.executePrivacyOperation({
-        'op': 'fhe_decrypt',
-        'private_key_b64': wallet.privateKeyBase64,
-        'cipher': cipher,
-      });
+      final decrypted = await nativeCore.executePrivacyOperation(
+        {
+          'op': 'fhe_decrypt',
+          'private_key_b64': wallet.privateKeyBase64,
+          'cipher': cipher,
+        },
+        profile: activePvacProfile,
+      );
       if (decrypted['ok'] != true) {
         throw StateError(
             (decrypted['error'] ?? 'fhe_decrypt failed').toString());

@@ -336,6 +336,31 @@ class RpcClient {
     return const [];
   }
 
+  /// One page of stealth outputs from the node's paging endpoint
+  /// (`octra_stealthOutputsPage`): outputs come newest-first and
+  /// [beforeId] walks the cursor down. Returns the page map, or an
+  /// error string when the node answers with an RPC error — older
+  /// nodes reply "method not found", which the caller treats as the
+  /// signal to fall back to the legacy single-call fetch above.
+  Future<({Map<String, dynamic>? page, String? error})>
+      getStealthOutputsPageRpc({
+    int fromEpoch = 0,
+    int? beforeId,
+    int limit = 100,
+  }) async {
+    final res = await rpcCall(
+      'octra_stealthOutputsPage',
+      [fromEpoch, beforeId, limit],
+      timeoutSeconds: 20,
+    );
+    final body = rpcResult(res);
+    if (body is Map<String, dynamic>) return (page: body, error: null);
+    if (body is Map) {
+      return (page: Map<String, dynamic>.from(body), error: null);
+    }
+    return (page: null, error: rpcError(res) ?? 'Stealth page request failed');
+  }
+
   Future<RpcResponse> registerPvacPubkeyRpc(
     String address,
     String pvacPubkeyBase64,

@@ -128,9 +128,15 @@ class _PinScreenState extends State<PinScreen> {
     if (!mounted) return;
     if (!authenticated) return;
     setState(() => _isBusy = true);
-    final ok = await wallet.unlockWithBiometricKey();
+    bool ok = false;
+    try {
+      ok = await wallet.unlockWithBiometricKey();
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
     if (!mounted) return;
-    setState(() => _isBusy = false);
     if (ok) {
       HapticFeedback.mediumImpact();
       Navigator.pop(context, true);
@@ -935,6 +941,30 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
     if (_selectedProfile == 'devnet' && rpcUrl.isEmpty) {
       setState(() {
         _networkMessage = 'Enter a devnet RPC URL before applying devnet.';
+      });
+      return;
+    }
+
+    // A malformed URL saved here breaks every RPC call in the app, so
+    // reject anything that is not an absolute http(s) URL up front.
+    bool isValidHttpUrl(String value) {
+      final uri = Uri.tryParse(value);
+      return uri != null &&
+          (uri.scheme == 'http' || uri.scheme == 'https') &&
+          uri.host.isNotEmpty;
+    }
+
+    if (rpcUrl.isNotEmpty && !isValidHttpUrl(rpcUrl)) {
+      setState(() {
+        _networkMessage =
+            'RPC URL must be a full http(s) address, e.g. https://octra.network';
+      });
+      return;
+    }
+    if (explorerUrl.isNotEmpty && !isValidHttpUrl(explorerUrl)) {
+      setState(() {
+        _networkMessage =
+            'Explorer URL must be a full http(s) address, e.g. https://octrascan.io';
       });
       return;
     }

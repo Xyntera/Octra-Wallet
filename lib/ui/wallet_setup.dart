@@ -87,28 +87,45 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
   Future<void> _handleImport() async {
     setState(() => _isLoading = true);
     final wallet = context.read<WalletController>();
-    final data = await wallet.processInput(_importController.text);
+    try {
+      final data = await wallet.processInput(_importController.text);
 
-    if (data != null) {
-      await wallet.addWallet(
-          data['address']!, data['privateKeyBase64']!, data['mnemonic']);
-      await _finishSetup(wallet);
-    } else {
+      if (data != null) {
+        await wallet.addWallet(
+            data['address']!, data['privateKeyBase64']!, data['mnemonic']);
+        await _finishSetup(wallet);
+        return;
+      }
+    } catch (e) {
       if (!mounted) return;
       setState(() => _isLoading = false);
       showCupertinoDialog(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-                title: const Text("Invalid Input"),
-                content: const Text(
-                    "Could not import wallet. Check your seed or key."),
+                title: const Text("Import Failed"),
+                content: Text("Could not import wallet. $e"),
                 actions: [
                   CupertinoDialogAction(
                       child: const Text("OK"),
                       onPressed: () => Navigator.pop(ctx))
                 ],
               ));
+      return;
     }
+    if (!mounted) return;
+    setState(() => _isLoading = false);
+    showCupertinoDialog(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+              title: const Text("Invalid Input"),
+              content:
+                  const Text("Could not import wallet. Check your seed or key."),
+              actions: [
+                CupertinoDialogAction(
+                    child: const Text("OK"),
+                    onPressed: () => Navigator.pop(ctx))
+              ],
+            ));
   }
 
   Future<void> _handleCreate() async {
@@ -129,9 +146,25 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
     final address = _generatedData!['address']!;
     setState(() => _isLoading = true);
     final wallet = context.read<WalletController>();
-    await Future.delayed(500.ms);
-    await wallet.addWallet(address, privKey, mnemonic);
-    await _finishSetup(wallet);
+    try {
+      await Future.delayed(500.ms);
+      await wallet.addWallet(address, privKey, mnemonic);
+      await _finishSetup(wallet);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      showCupertinoDialog(
+          context: context,
+          builder: (ctx) => CupertinoAlertDialog(
+                title: const Text("Could Not Save Wallet"),
+                content: Text("Your wallet was not saved. $e"),
+                actions: [
+                  CupertinoDialogAction(
+                      child: const Text("OK"),
+                      onPressed: () => Navigator.pop(ctx))
+                ],
+              ));
+    }
   }
 
   @override

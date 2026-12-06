@@ -271,7 +271,10 @@ class _PriceChartCardState extends State<_PriceChartCard> {
     }
     final minY = spots.map((s) => s.y).reduce((a, b) => a < b ? a : b);
     final maxY = spots.map((s) => s.y).reduce((a, b) => a > b ? a : b);
-    final pad = (maxY - minY) * 0.15;
+    // A flat series (minY == maxY) would give the chart a zero-height axis
+    // and break fl_chart's scaling; always keep a minimum pad.
+    final range = maxY - minY;
+    final pad = range > 0 ? range * 0.15 : (maxY.abs() * 0.01 + 0.0001);
 
     return LineChart(
       LineChartData(

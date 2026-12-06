@@ -230,12 +230,61 @@ class WalletController extends ChangeNotifier {
   final Map<String, Map<String, String>> _tokenMetaCache = {};
   final Map<String, Map<String, dynamic>> _feeCache = {};
   final Set<String> _pvacRegistrationInFlight = {};
+  final Map<String, DateTime> _pvacRegistrationFailedAt = {};
   final Map<String, DateTime> _pvacRegistrationCache = {};
   DateTime? _feeCacheAt;
   int _refreshSerial = 0;
   bool isLoading = false;
   bool isPvacBusy = false;
   String? pvacStatus;
+  String? pvacStatusHint;
+  int _pvacBusyCount = 0;
+
+  /// PVAC key state for the current wallet + network, surfaced on the
+  /// Home private-balance card and the menu: 'unknown' | 'checking' |
+  /// 'ready' | 'setup' (not registered yet) | 'conflict' (a different
+  /// seed's key is on-chain). Set by [ensurePvacRegistered] at every
+  /// outcome; scoped so a wallet or network switch never shows a
+  /// stale state.
+  String pvacKeyState = 'unknown';
+  String _pvacKeyStateScope = '';
+
+  String get _pvacScope =>
+      '${currentWallet?.address ?? ''}_$networkProfileSync';
+
+  bool get pvacKeyStateIsCurrent =>
+      currentWallet != null && _pvacKeyStateScope == _pvacScope;
+
+  void _setPvacKeyState(String state) {
+    _pvacKeyStateScope = _pvacScope;
+    if (pvacKeyState == state) return;
+    pvacKeyState = state;
+    notifyListeners();
+  }
+
+  Future<bool>? _pvacProbeFuture;
+
+  /// Lightweight, no-write probe of the PVAC key state for the UI.
+  /// Safe to call on every refresh: it no-ops when the state for the
+  /// current wallet + network is already known, and the 5-minute
+  /// registration cache makes repeat probes cheap.
+  void probePvacKeyState() {
+    final wallet = currentWallet;
+    if (wallet == null || !nativeCore.isAvailable) return;
+    if (pvacKeyStateIsCurrent && pvacKeyState != 'unknown') return;
+    if (_pvacProbeFuture != null) return;
+    _setPvacKeyState('checking');
+    final future = ensurePvacRegisteredShared(
+      wallet: wallet,
+      checkOnly: true,
+      showProgress: false,
+    );
+    _pvacProbeFuture = future;
+    future.whenComplete(() {
+      if (identical(_pvacProbeFuture, future)) _pvacProbeFuture = null;
+      if (pvacKeyState == 'checking') _setPvacKeyState('unknown');
+    });
+  }
 
   // Portfolio / price data
   double octPrice = 0.0;
@@ -982,6 +1031,10 @@ class WalletController extends ChangeNotifier {
     } finally {
       isLoading = false;
       notifyListeners();
+      // Keep the PVAC key state fresh for the Home card / menu. The
+      // probe self-gates (known state for this wallet + network, or a
+      // probe already in flight), so calling it here is cheap.
+      probePvacKeyState();
     }
   }
 
@@ -1289,18 +1342,41 @@ class WalletController extends ChangeNotifier {
     String status,
     Future<T> Function() task, {
     bool showProgress = true,
+    Duration? timeout,
+    String? hint,
   }) async {
     if (showProgress) {
+      _pvacBusyCount++;
       isPvacBusy = true;
       pvacStatus = status;
+      pvacStatusHint = hint;
       notifyListeners();
     }
     try {
-      return await task();
+      final future = task();
+      if (timeout == null) return await future;
+      // The timeout releases the UI when it fires. Native proof work
+      // cannot be cancelled mid-flight, so it drains in the background;
+      // its late result or error is swallowed here instead of surfacing
+      // as an unhandled async error behind a stuck overlay.
+      future.then((_) {}, onError: (_) {});
+      return await future.timeout(
+        timeout,
+        onTimeout: () => throw TimeoutException(
+          '$status timed out after ${timeout.inSeconds} seconds',
+        ),
+      );
     } finally {
-      isPvacBusy = false;
-      pvacStatus = null;
-      if (showProgress) notifyListeners();
+      if (showProgress) {
+        _pvacBusyCount--;
+        if (_pvacBusyCount <= 0) {
+          _pvacBusyCount = 0;
+          isPvacBusy = false;
+          pvacStatus = null;
+          pvacStatusHint = null;
+        }
+        notifyListeners();
+      }
     }
   }
 
@@ -1585,12 +1661,19 @@ class WalletController extends ChangeNotifier {
   String swapReserveTokenRaw = '0';
   String swapTokenBalanceRaw = '0';
   bool isSwapLoading = false;
+  DateTime? _swapLoadedAt;
 
-  Future<void> loadSwapData() async {
+  /// True when reserves were never loaded or are older than 30 seconds.
+  bool get swapReservesStale =>
+      _swapLoadedAt == null ||
+      DateTime.now().difference(_swapLoadedAt!) > const Duration(seconds: 30);
+
+  Future<bool> loadSwapData() async {
     final wallet = currentWallet;
-    if (wallet == null) return;
+    if (wallet == null) return false;
     isSwapLoading = true;
     notifyListeners();
+    var ok = false;
     try {
       final reserves = await rpc.contractCallViewRpc(
           kSwapAddress, 'get_reserves', const [], wallet.address);
@@ -1599,15 +1682,21 @@ class WalletController extends ChangeNotifier {
       if (parts.length == 2) {
         swapReserveOctRaw = parts[0].trim();
         swapReserveTokenRaw = parts[1].trim();
+        ok = (BigInt.tryParse(swapReserveOctRaw) ?? BigInt.zero) >
+                BigInt.zero &&
+            (BigInt.tryParse(swapReserveTokenRaw) ?? BigInt.zero) >
+                BigInt.zero;
       }
       final balance = await rpc.contractCallViewRpc(
           kSwapTokenAddress, 'balance_of', [wallet.address], wallet.address);
       if (balance != null) swapTokenBalanceRaw = balance.toString();
+      if (ok) _swapLoadedAt = DateTime.now();
     } catch (e) {
       debugPrint('Swap load error: $e');
     }
     isSwapLoading = false;
     notifyListeners();
+    return ok;
   }
 
   /// Estimated swap output from the constant-product pool, in raw units.
@@ -1835,13 +1924,22 @@ class WalletController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> addContact(String name, String address) async {
+  /// Saves a contact. Returns false (and changes nothing) when the name is
+  /// empty or the address fails the same soft sanity check the send flows
+  /// use, so the UI can keep the input and tell the user why.
+  Future<bool> addContact(String name, String address) async {
     final cleanAddress = address.trim();
-    if (name.trim().isEmpty || cleanAddress.isEmpty) return;
+    if (name.trim().isEmpty || cleanAddress.isEmpty) return false;
+    if (!cleanAddress.startsWith('oct') ||
+        cleanAddress.length < 40 ||
+        cleanAddress.length > 64) {
+      return false;
+    }
     contacts.removeWhere((c) => c['address'] == cleanAddress);
     contacts.add({'name': name.trim(), 'address': cleanAddress});
     await _storage.write(key: 'address_book_v1', value: jsonEncode(contacts));
     notifyListeners();
+    return true;
   }
 
   Future<void> removeContact(String address) async {
@@ -1853,6 +1951,17 @@ class WalletController extends ChangeNotifier {
   // --- Pending stealth claims (persisted per wallet + network) ---
 
   List<Map<String, dynamic>> pendingClaims = [];
+
+  /// Stealth scan state for the Claims sheet: a scan walks the node's
+  /// paged outputs endpoint, so it reports real progress and can be
+  /// cancelled between pages instead of trapping the UI.
+  bool isScanningStealth = false;
+  int stealthScanChecked = 0;
+  int _stealthScanGeneration = 0;
+
+  void cancelStealthScan() {
+    _stealthScanGeneration++;
+  }
 
   String _pendingClaimsKey(Wallet wallet) =>
       'pending_claims_${wallet.address}_$networkProfileSync';
@@ -1899,9 +2008,11 @@ class WalletController extends ChangeNotifier {
       return RpcResponse(0, "Native PVAC core is not available", null);
     }
 
-    final registered = await ensurePvacRegistered(wallet: wallet);
+    final registered = await ensurePvacRegisteredShared(
+        wallet: wallet, checkOnly: true, showProgress: false);
     if (!registered) {
-      return RpcResponse(0, "PVAC registration failed", null);
+      return RpcResponse(
+          0, lastPvacRegistrationError ?? "PVAC registration failed", null);
     }
 
     final pvacResult = await _runPvacTask(
@@ -1910,6 +2021,7 @@ class WalletController extends ChangeNotifier {
         privateKeyBase64: wallet.privateKeyBase64,
         amountRaw: amountRaw,
       ),
+      timeout: const Duration(minutes: 10),
     );
 
     final encryptedData = jsonEncode(pvacResult['encrypted_data']);
@@ -1947,9 +2059,11 @@ class WalletController extends ChangeNotifier {
       return RpcResponse(0, "No encrypted cipher available", null);
     }
 
-    final registered = await ensurePvacRegistered(wallet: wallet);
+    final registered = await ensurePvacRegisteredShared(
+        wallet: wallet, checkOnly: true, showProgress: false);
     if (!registered) {
-      return RpcResponse(0, "PVAC registration failed", null);
+      return RpcResponse(
+          0, lastPvacRegistrationError ?? "PVAC registration failed", null);
     }
 
     final pvacResult = await _runPvacTask(
@@ -1960,6 +2074,7 @@ class WalletController extends ChangeNotifier {
         currentCipher: cipher,
         currentBalanceRaw: currentRaw,
       ),
+      timeout: const Duration(minutes: 10),
     );
 
     final encryptedData = jsonEncode(pvacResult['encrypted_data']);
@@ -2010,27 +2125,25 @@ class WalletController extends ChangeNotifier {
       return RpcResponse(0, "No encrypted cipher available", null);
     }
 
-    final registered = await _runTimedStage(
-      'Registering PVAC key',
-      () => ensurePvacRegistered(wallet: wallet),
-      timeout: const Duration(seconds: 90),
+    final registered = await ensurePvacRegisteredShared(
+      wallet: wallet,
+      checkOnly: true,
+      showProgress: false,
     );
     if (!registered) {
-      return RpcResponse(0, "PVAC registration failed", null);
+      return RpcResponse(
+          0, lastPvacRegistrationError ?? "PVAC registration failed", null);
     }
 
-    final stealth = await _runTimedStage(
+    final stealth = await _runPvacTask(
       'Preparing stealth transfer',
-      () => _runPvacTask(
-        'Preparing stealth transfer',
-        () => pvacWorker.stealthPrepareSend(
-          privateKeyBase64: wallet.privateKeyBase64,
-          recipientAddress: toAddr,
-          recipientPublicKeyBase64: toPubKey,
-          amountRaw: amountRaw,
-          currentCipher: cipher,
-          currentBalanceRaw: encryptedRaw,
-        ),
+      () => pvacWorker.stealthPrepareSend(
+        privateKeyBase64: wallet.privateKeyBase64,
+        recipientAddress: toAddr,
+        recipientPublicKeyBase64: toPubKey,
+        amountRaw: amountRaw,
+        currentCipher: cipher,
+        currentBalanceRaw: encryptedRaw,
       ),
       timeout: const Duration(minutes: 10),
     );
@@ -2063,29 +2176,137 @@ class WalletController extends ChangeNotifier {
 
   Future<List<Map<String, dynamic>>> scanStealthTransfers() async {
     final wallet = currentWallet;
-    if (wallet == null || !nativeCore.isAvailable) return const [];
+    if (wallet == null || !nativeCore.isAvailable) return pendingClaims;
 
-    final outputs = await rpc.getStealthOutputsRpc();
-    final result = await _runPvacTask(
-      'Scanning stealth outputs',
-      () => pvacWorker.stealthScanOutputs(
-        privateKeyBase64: wallet.privateKeyBase64,
-        outputs: outputs,
-      ),
-    );
-    final claims = result['claims'];
-    if (claims is! List) return const [];
-    final parsed = claims
-        .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList();
-    // Persist unclaimed outputs per wallet + network, mirroring upstream's
-    // pending-claim protection: switching networks or wallets must never
-    // lose a claim that was already scanned.
-    pendingClaims = parsed;
-    await _savePendingClaims();
+    final generation = ++_stealthScanGeneration;
+    bool cancelled() =>
+        generation != _stealthScanGeneration || !_isActiveWallet(wallet);
+
+    // Resume cursor: outputs arrive newest-first with descending ids,
+    // so a scan can stop as soon as it reaches ids it has already seen.
+    // First-ever scan walks the full history once.
+    final cursorKey =
+        'stealth_cursor_${wallet.address}_$networkProfileSync';
+    final seenUpTo =
+        int.tryParse(await _storage.read(key: cursorKey) ?? '') ?? -1;
+    var maxSeenId = seenUpTo;
+
+    isScanningStealth = true;
+    stealthScanChecked = 0;
     notifyListeners();
-    return parsed;
+
+    final found = <Map<String, dynamic>>[];
+    try {
+      int? beforeId;
+      var useLegacy = false;
+      var caughtUp = false;
+      for (var pageIndex = 0; pageIndex < 1024 && !caughtUp; pageIndex++) {
+        if (cancelled()) return pendingClaims;
+
+        final List<dynamic> outputs;
+        var hasMore = false;
+        if (useLegacy) {
+          outputs = await rpc.getStealthOutputsRpc();
+        } else {
+          Map<String, dynamic>? page;
+          String? pageError;
+          // Gateway capacity errors are transient: retry the same page
+          // a few times before giving up. A missing method is not an
+          // error at all — it just means an older node, so fall back.
+          for (var attempt = 0; attempt < 3 && page == null; attempt++) {
+            if (attempt > 0) {
+              await Future.delayed(const Duration(milliseconds: 800));
+              if (cancelled()) return pendingClaims;
+            }
+            final result =
+                await rpc.getStealthOutputsPageRpc(beforeId: beforeId);
+            page = result.page;
+            pageError = result.error;
+            if (page == null &&
+                (pageError ?? '').toLowerCase().contains('not found')) {
+              useLegacy = true;
+              break;
+            }
+          }
+          if (useLegacy) continue;
+          if (page == null) {
+            throw StateError(pageError ?? 'Stealth scan request failed');
+          }
+          final rawOutputs = page['outputs'];
+          outputs = rawOutputs is List ? rawOutputs : const [];
+          hasMore = page['has_more'] == true;
+          final next = page['next_before_id'];
+          final nextId = next is int ? next : int.tryParse('$next');
+          if (hasMore) {
+            if (nextId == null || (beforeId != null && nextId >= beforeId)) {
+              throw StateError('Stealth scan cursor did not advance');
+            }
+            beforeId = nextId;
+          }
+        }
+
+        if (outputs.isEmpty) break;
+
+        // Track the walk and stop early once this page is entirely
+        // outputs a previous scan already covered.
+        var pageMinId = -1;
+        var pageMaxId = -1;
+        for (final o in outputs) {
+          if (o is Map) {
+            final id = int.tryParse('${o['id']}') ?? -1;
+            if (id >= 0) {
+              if (pageMaxId < 0 || id > pageMaxId) pageMaxId = id;
+              if (pageMinId < 0 || id < pageMinId) pageMinId = id;
+            }
+          }
+        }
+        if (pageMaxId > maxSeenId) maxSeenId = pageMaxId;
+
+        final result = await pvacWorker.stealthScanOutputs(
+          privateKeyBase64: wallet.privateKeyBase64,
+          outputs: outputs,
+        );
+        stealthScanChecked += outputs.length;
+        notifyListeners();
+        final claims = result['claims'];
+        if (claims is List) {
+          found.addAll(claims
+              .whereType<Map>()
+              .map((item) => Map<String, dynamic>.from(item)));
+        }
+
+        if (useLegacy || !hasMore) break;
+        if (seenUpTo >= 0 && pageMinId >= 0 && pageMinId <= seenUpTo) {
+          caughtUp = true;
+        }
+      }
+    } finally {
+      if (generation == _stealthScanGeneration) {
+        isScanningStealth = false;
+        notifyListeners();
+      }
+    }
+
+    if (cancelled()) return pendingClaims;
+
+    // Merge with previously found unclaimed transfers (a resumed scan
+    // does not re-walk old outputs, so they must not be dropped),
+    // dedupe by output id, persist, and advance the cursor.
+    final byId = <String, Map<String, dynamic>>{};
+    for (final claim in pendingClaims) {
+      byId[claim['id']?.toString() ?? ''] = claim;
+    }
+    for (final claim in found) {
+      byId[claim['id']?.toString() ?? ''] = claim;
+    }
+    byId.remove('');
+    pendingClaims = byId.values.toList();
+    await _savePendingClaims();
+    if (maxSeenId > seenUpTo) {
+      await _storage.write(key: cursorKey, value: '$maxSeenId');
+    }
+    notifyListeners();
+    return pendingClaims;
   }
 
   Future<RpcResponse> claimStealthTransfer(Map<String, dynamic> claim) async {
@@ -2104,9 +2325,11 @@ class WalletController extends ChangeNotifier {
       return RpcResponse(0, "Invalid claim payload", null);
     }
 
-    final registered = await ensurePvacRegistered(wallet: wallet);
+    final registered = await ensurePvacRegisteredShared(
+        wallet: wallet, checkOnly: true, showProgress: false);
     if (!registered) {
-      return RpcResponse(0, "PVAC registration failed", null);
+      return RpcResponse(
+          0, lastPvacRegistrationError ?? "PVAC registration failed", null);
     }
 
     final prepared = await _runPvacTask(
@@ -2118,6 +2341,7 @@ class WalletController extends ChangeNotifier {
         claimSecret: claimSecret,
         blindingBase64: blinding,
       ),
+      timeout: const Duration(minutes: 5),
     );
 
     final tx = await _buildPrivacyTx(
@@ -2143,17 +2367,68 @@ class WalletController extends ChangeNotifier {
     final wallet = currentWallet;
     if (wallet == null || !nativeCore.isAvailable) return;
     if (_pvacRegistrationInFlight.contains(wallet.address)) return;
+    // A failed background attempt backs off: refresh() calls this on
+    // every balance update, and without a cooldown a registration that
+    // cannot succeed on this network would re-run the full key
+    // generation on every refresh, forever. The explicit menu action
+    // is not gated — it always tries immediately.
+    final failedAt = _pvacRegistrationFailedAt[wallet.address];
+    if (failedAt != null &&
+        DateTime.now().difference(failedAt) < const Duration(minutes: 30)) {
+      return;
+    }
     _pvacRegistrationInFlight.add(wallet.address);
     Future.delayed(const Duration(milliseconds: 350), () async {
       try {
-        await ensurePvacRegistered(wallet: wallet, showProgress: false);
+        final ok = await ensurePvacRegisteredShared(
+            wallet: wallet, showProgress: false);
+        if (ok) {
+          _pvacRegistrationFailedAt.remove(wallet.address);
+        } else {
+          _pvacRegistrationFailedAt[wallet.address] = DateTime.now();
+        }
       } catch (e) {
+        _pvacRegistrationFailedAt[wallet.address] = DateTime.now();
         debugPrint(
             "Background PVAC registration failed for ${wallet.address}: $e");
       } finally {
         _pvacRegistrationInFlight.remove(wallet.address);
       }
     });
+  }
+
+  /// Why the last registration attempt failed, in user-presentable terms.
+  /// Set by [ensurePvacRegistered] at every failure point.
+  String? lastPvacRegistrationError;
+
+  final Map<String, Future<bool>> _pvacRegistrationFutures = {};
+
+  /// Joins any in-flight registration for the wallet instead of starting a
+  /// second one: the background attempt, the menu action, Encrypt and
+  /// Decrypt all share a single attempt per address.
+  Future<bool> ensurePvacRegisteredShared({
+    Wallet? wallet,
+    bool showProgress = true,
+    bool checkOnly = false,
+  }) {
+    final target = wallet ?? currentWallet;
+    if (target == null || !nativeCore.isAvailable) {
+      lastPvacRegistrationError = 'Native PVAC core is not available';
+      return Future.value(false);
+    }
+    // Check-only attempts are never shared: a send must not join (or be
+    // joined by) a full registration attempt with different semantics.
+    if (checkOnly) {
+      return ensurePvacRegistered(
+          wallet: target, showProgress: showProgress, checkOnly: true);
+    }
+    final existing = _pvacRegistrationFutures[target.address];
+    if (existing != null) return existing;
+    final future =
+        ensurePvacRegistered(wallet: target, showProgress: showProgress);
+    _pvacRegistrationFutures[target.address] = future;
+    future.whenComplete(() => _pvacRegistrationFutures.remove(target.address));
+    return future;
   }
 
   bool _isPvacCached(String address) {
@@ -2165,12 +2440,16 @@ class WalletController extends ChangeNotifier {
   Future<bool> ensurePvacRegistered({
     Wallet? wallet,
     bool showProgress = true,
+    bool checkOnly = false,
   }) async {
     wallet ??= currentWallet;
     if (wallet == null || !nativeCore.isAvailable) return false;
 
     // Fast path: skip key derivation + RPC check if recently confirmed.
-    if (_isPvacCached(wallet.address)) return true;
+    if (_isPvacCached(wallet.address)) {
+      _setPvacKeyState('ready');
+      return true;
+    }
 
     final activeWallet = wallet;
 
@@ -2180,21 +2459,49 @@ class WalletController extends ChangeNotifier {
         privateKeyBase64: activeWallet.privateKeyBase64,
       ),
       showProgress: showProgress,
+      timeout: const Duration(seconds: 240),
+      hint: 'Generating your encryption key on this device. '
+          'This is a one-time setup — keep the app open.',
     );
     final localPvacPubkey = registration['pubkey_b64']?.toString();
     final aesKatHex = registration['aes_kat_hex']?.toString() ?? '';
-    if (localPvacPubkey == null || localPvacPubkey.isEmpty) return false;
+    if (localPvacPubkey == null || localPvacPubkey.isEmpty) {
+      lastPvacRegistrationError =
+          'The PVAC key could not be generated on this device';
+      _setPvacKeyState('setup');
+      return false;
+    }
 
     final remote = await rpc.getPvacPubkeyRpc(wallet.address);
     final remotePvacPubkey = remote?['pvac_pubkey']?.toString();
     if (remotePvacPubkey == localPvacPubkey) {
       _pvacRegistrationCache[wallet.address] = DateTime.now();
+      lastPvacRegistrationError = null;
+      _setPvacKeyState('ready');
       return true;
     }
     if (remotePvacPubkey != null &&
         remotePvacPubkey.isNotEmpty &&
         remotePvacPubkey != 'null') {
       debugPrint("PVAC key conflict for ${wallet.address}");
+      lastPvacRegistrationError =
+          'This address already has a PVAC key registered from a different '
+          'seed. Private features only work with the wallet that registered '
+          'the original key.';
+      _setPvacKeyState('conflict');
+      return false;
+    }
+
+    if (checkOnly) {
+      // Send flows never register mid-transaction (the official client
+      // refuses the same way and asks for the upgrade as its own step).
+      // Registration is an explicit one-time action: the menu's
+      // "Register PVAC Key" runs it with its own progress.
+      lastPvacRegistrationError =
+          'Your encryption key is not set up on this network yet. '
+          'Tap "Set up" on the Private Balance card (or "Register PVAC Key" '
+          'in the menu) once, then try again.';
+      _setPvacKeyState('setup');
       return false;
     }
 
@@ -2216,12 +2523,19 @@ class WalletController extends ChangeNotifier {
 
     if (rpc.rpcError(res) == null) {
       _pvacRegistrationCache[wallet.address] = DateTime.now();
+      lastPvacRegistrationError = null;
+      _setPvacKeyState('ready');
       return true;
     }
     final error = rpc.rpcError(res) ?? res.text;
     final alreadyRegistered = error.contains('already registered');
     if (alreadyRegistered) {
       _pvacRegistrationCache[wallet.address] = DateTime.now();
+      lastPvacRegistrationError = null;
+      _setPvacKeyState('ready');
+    } else {
+      lastPvacRegistrationError = 'The network rejected the PVAC key: $error';
+      _setPvacKeyState('setup');
     }
     return alreadyRegistered;
   }
@@ -2335,7 +2649,18 @@ class WalletController extends ChangeNotifier {
       }
       if (!_isActiveWallet(wallet)) return;
       final raw = int.tryParse(decrypted['amount_raw']?.toString() ?? '0') ?? 0;
-      encryptedRaw = raw < 0 ? 0 : raw;
+      // A genuine balance decodes as a clean i64 (field_hi == 0) far below
+      // total supply. A core/profile mismatch does NOT error here — it
+      // silently mis-decodes into ~1e18 garbage (reproduced locally:
+      // 90.04625 OCT read back as 7.56e12 OCT). Never render that as a
+      // balance; fail the refresh and keep the last good value at 0.
+      final fieldHi =
+          int.tryParse(decrypted['field_hi']?.toString() ?? '0') ?? 0;
+      if (raw < 0 || fieldHi != 0 || raw > 100000000000000000) {
+        throw StateError(
+            'Private balance decode is implausible (key profile mismatch)');
+      }
+      encryptedRaw = raw;
       encryptedBalance = encryptedRaw / 1000000.0;
     } catch (e) {
       debugPrint("Encrypted balance refresh error: $e");

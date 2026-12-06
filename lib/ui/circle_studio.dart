@@ -100,17 +100,41 @@ class _CircleStudioPageState extends State<CircleStudioPage> {
           'enter it to open your files.');
       return;
     }
+    // Dry-run checks against the circle caps before anything signs.
+    for (final f in files) {
+      final size = utf8.encode(f.content.text).length;
+      if (size > WalletController.circleAssetMaxBytes) {
+        setState(() => _error =
+            '${f.path.text.trim()} is $size bytes — over the '
+            '32 MiB circle limit.');
+        return;
+      }
+      if (_sealed && size > WalletController.circleAssetDirectMaxBytes) {
+        setState(() => _error =
+            '${f.path.text.trim()} is $size bytes — sealed uploads '
+            'are capped at 2 MiB in this build.');
+        return;
+      }
+    }
+    final itemized = files.map((f) {
+      final size = utf8.encode(f.content.text).length;
+      final fee = WalletController.circleAssetFeeOu(size);
+      final chunked = size > WalletController.circleAssetDirectMaxBytes
+          ? ', chunked'
+          : '';
+      return '${f.path.text.trim()} — $size B$chunked — ${_oct(fee)} OCT';
+    }).join('\n');
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Publish circle'),
+        title: const Text('Publish circle — dry run'),
         content: Text(
           'Network: ${_ctrl.activeNetworkLabelSync}\n'
           'Owner: ${_ctrl.currentWallet?.address ?? ''}\n'
-          'Profile: ${_sealed ? 'Sealed (encrypted files)' : 'Public'}\n'
-          'Files: ${files.length}\n'
-          'Estimated total fees: ${_oct(_estimatedFeeOu)} OCT '
-          '(deploy is exactly 0.2 OCT)\n\n'
+          'Profile: ${_sealed ? 'Sealed (encrypted files)' : 'Public'}\n\n'
+          'Deploy — 0.2 OCT\n'
+          '$itemized\n\n'
+          'Estimated total fees: ${_oct(_estimatedFeeOu)} OCT\n\n'
           'Publishing submits real transactions signed by your '
           'wallet.',
         ),

@@ -1,0 +1,33 @@
+name: octra_studio
+description: OctraStudio — the desktop developer studio for the Octra Network (circles, programs, node tools), built on the Octra Wallet core.
+publish_to: 'none'
+version: 1.0.0-beta+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  ouqro_wallet:
+    path: ../../
+  provider: ^6.1.2
+  google_fonts: ^8.1.0
+  file_picker: ^8.1.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/templates/amm/main.aml
+    - assets/templates/empty/main.aml
+    - assets/templates/escrow/main.aml
+    - assets/templates/multisig/main.aml
+    - assets/templates/multisig/README.md
+    - assets/templates/token/main.aml
+    - assets/templates/token/interfaces/IOCS01.aml
+    - assets/templates/vault/main.aml

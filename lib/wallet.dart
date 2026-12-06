@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' show min;
+import 'dart:math' show Random, min;
 import 'dart:typed_data' show ByteData, BytesBuilder, Uint8List;
 
 import 'package:bip39/bip39.dart' as bip39;
@@ -3144,21 +3144,34 @@ class WalletController extends ChangeNotifier {
       return false;
     }
 
-    final publicKeyBase64 = await _walletPublicKeyBase64(wallet);
-    final rawPvacPubkey = base64Decode(localPvacPubkey);
-    final pvacHash = crypto_hash.sha256.convert(rawPvacPubkey).toString();
-    final signature = await _signMessageBase64(
-      wallet,
-      "register_pvac|${wallet.address}|$pvacHash",
-    );
-
-    final res = await rpc.registerPvacPubkeyRpc(
-      wallet.address,
-      localPvacPubkey,
-      signature,
-      publicKeyBase64,
-      aesKatHex,
-    );
+    // The devnet node (v3) refuses the legacy registration RPC and
+    // requires a canonical key_switch transaction; mainnet's node
+    // still takes the RPC. Route by the active PVAC profile, which
+    // follows the network.
+    final RpcResponse res;
+    if (activePvacProfile == 'extended') {
+      res = await _submitPvacKeySwitch(
+        wallet,
+        localPvacPubkey,
+        aesKatHex,
+        showProgress: showProgress,
+      );
+    } else {
+      final publicKeyBase64 = await _walletPublicKeyBase64(wallet);
+      final rawPvacPubkey = base64Decode(localPvacPubkey);
+      final pvacHash = crypto_hash.sha256.convert(rawPvacPubkey).toString();
+      final signature = await _signMessageBase64(
+        wallet,
+        "register_pvac|${wallet.address}|$pvacHash",
+      );
+      res = await rpc.registerPvacPubkeyRpc(
+        wallet.address,
+        localPvacPubkey,
+        signature,
+        publicKeyBase64,
+        aesKatHex,
+      );
+    }
 
     if (rpc.rpcError(res) == null) {
       _pvacRegistrationCache[wallet.address] = DateTime.now();
@@ -3177,6 +3190,96 @@ class WalletController extends ChangeNotifier {
       _setPvacKeyState('setup');
     }
     return alreadyRegistered;
+  }
+
+  /// Canonical PVAC registration for the extended profile (devnet
+  /// node v3): a signed `key_switch` transaction to the wallet's own
+  /// address, mirroring webcli's fill_pvac_key_switch_tx. The
+  /// migration status decides the route and the proof policy:
+  /// proof_math "wide" selects the wide scalar rule, and proof_key
+  /// requires the owner cipher + proof, produced by the native core
+  /// (seeded encryption of 0 and its bound amount proof, blinded by
+  /// sha256("octra:pvac:key_owner" || 0x00 || address)).
+  ///
+  /// Only the direct route is supported: no registered key and no
+  /// encrypted balance to migrate. Accounts holding PVAC state that
+  /// needs the cipher-proof migration get a plain-language stop —
+  /// this build does not produce those proofs.
+  Future<RpcResponse> _submitPvacKeySwitch(
+    Wallet wallet,
+    String localPvacPubkey,
+    String aesKatHex, {
+    bool showProgress = true,
+  }) async {
+    final statusRes =
+        await rpc.rpcCall('octra_pvacMigrationStatus', [wallet.address]);
+    final statusErr = rpc.rpcError(statusRes);
+    if (statusErr != null) return RpcResponse(0, statusErr, null);
+    final status = rpc.rpcResult(statusRes);
+    if (status is! Map) {
+      return RpcResponse(0, 'Unexpected migration status response', null);
+    }
+    final keyClass = status['key_class']?.toString() ?? '';
+    final cipherClass = status['cipher_class']?.toString() ?? '';
+    final canSwitch = status['can_key_switch'] == true;
+    if (!canSwitch ||
+        (keyClass != 'missing' && keyClass != 'current') ||
+        (cipherClass != 'empty' && cipherClass != 'current')) {
+      return RpcResponse(
+          0,
+          'This account holds PVAC state that needs the full key '
+          'migration flow, which is not supported in this build yet.',
+          null);
+    }
+    final wide = status['proof_math']?.toString() == 'wide';
+    final encData = <String, dynamic>{
+      'new_pubkey': localPvacPubkey,
+      'aes_kat': aesKatHex,
+    };
+    if (status['proof_key'] == true) {
+      final blindInput = BytesBuilder()
+        ..add(utf8.encode('octra:pvac:key_owner'))
+        ..addByte(0)
+        ..add(utf8.encode(wallet.address));
+      final blind = crypto_hash.sha256.convert(blindInput.toBytes()).bytes;
+      final rnd = Random.secure();
+      final seed = Uint8List.fromList(
+          List.generate(32, (_) => rnd.nextInt(256)));
+      final material = await _runPvacTask(
+        'Preparing key switch',
+        () => pvacWorker.keySwitchMaterial(
+          privateKeyBase64: wallet.privateKeyBase64,
+          seedB64: base64Encode(seed),
+          blindB64: base64Encode(blind),
+          wide: wide,
+        ),
+        showProgress: showProgress,
+        timeout: const Duration(seconds: 240),
+        hint: 'Proving key ownership on this device. '
+            'This is a one-time setup — keep the app open.',
+      );
+      encData['owner_cipher'] = material['owner_cipher'];
+      encData['owner_proof'] = material['owner_proof'];
+    }
+    final feeRaw = await recommendedFeeRaw('key_switch');
+    final keyHash = crypto_hash.sha256
+        .convert(base64Decode(localPvacPubkey))
+        .toString()
+        .substring(0, 16);
+    final txNonce = await _nextNonce(wallet);
+    final payload = <String, dynamic>{
+      "from": wallet.address,
+      "to_": wallet.address,
+      "amount": "0",
+      "nonce": txNonce,
+      "ou": feeRaw,
+      "timestamp": (DateTime.now().millisecondsSinceEpoch / 1000).toDouble(),
+      "op_type": "key_switch",
+      "encrypted_data": jsonEncode(encData),
+      "message": "encryption key switch | new_key:$keyHash",
+    };
+    final signed = await _signTxPayload(wallet, payload);
+    return rpc.sendTransaction(signed);
   }
 
   Future<List<String>> _customTokenAddresses(Wallet wallet) async {

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Colors, SelectableText;
@@ -569,6 +570,12 @@ class _CirclesPageState extends State<CirclesPage> {
   }
 
   Widget _studioCard() {
+    // Developer features (Circle Studio, and the dev tooling that
+    // follows it) are desktop-only; mobile keeps the circle
+    // browser and the viewer.
+    final isDesktop =
+        Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+    if (!isDesktop) return const SizedBox.shrink();
     final ctrl = context.read<WalletController>();
     return Container(
       padding: const EdgeInsets.all(20),

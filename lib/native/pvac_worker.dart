@@ -28,6 +28,26 @@ class PvacWorker {
     }, timeout: const Duration(seconds: 90));
   }
 
+  /// Owner-proof material for a canonical key_switch registration
+  /// (devnet / extended profile): a seeded encryption of 0 plus its
+  /// bound amount proof, computed by the native core. The caller
+  /// supplies the random [seedB64] and the key-owner [blindB64]
+  /// (sha256 of "octra:pvac:key_owner" || 0x00 || address).
+  Future<Map<String, dynamic>> keySwitchMaterial({
+    required String privateKeyBase64,
+    required String seedB64,
+    required String blindB64,
+    required bool wide,
+  }) {
+    return _enqueue({
+      'op': 'key_switch_material',
+      'private_key_b64': privateKeyBase64,
+      'seed_b64': seedB64,
+      'blind_b64': blindB64,
+      'wide': wide ? 1 : 0,
+    }, timeout: const Duration(seconds: 240));
+  }
+
   Future<Map<String, dynamic>> fheDecrypt({
     required String privateKeyBase64,
     required String cipher,

@@ -493,6 +493,47 @@ still pending the devnet `/rpc` gateway's recovery (502 all
 evening); the scanner-routing half is verified live (real history
 and token data returned through `/scanner/rpc` during the outage).
 
+## 13. Mobile browser configs, desktop-only Studio, devnet key_switch registration (2026-12-06, v1.4.2)
+
+Three follow-ups from the same evening:
+
+1. **Circle browser on mobile.** The browser is an embedded webview
+   (Android/iOS) over the loopback circle server. Android already
+   allows the loopback HTTP traffic (`usesCleartextTraffic` was set);
+   macOS release builds were missing the sandbox `network.server`
+   entitlement the local server needs to accept connections — added
+   to `macos/Runner/Release.entitlements` (DebugProfile already had
+   it). Windows/Linux need no gate.
+2. **Circle Studio is desktop-only.** Developer features do not
+   belong on mobile: the Studio card now renders only on Windows /
+   macOS / Linux. Mobile keeps the circle viewer and the circle
+   browser.
+3. **Devnet PVAC registration: canonical key_switch transaction.**
+   The devnet node (v3) rejects the legacy `octra_registerPvacPubkey`
+   RPC with "pvac pubkey registration must be submitted as a
+   canonical key_switch transaction" (seen live on a real wallet).
+   Registration now routes by PVAC profile, mirroring webcli:
+   legacy (mainnet) keeps the RPC; extended (devnet) reads
+   `octra_pvacMigrationStatus`, and for the direct route (no
+   registered key, no encrypted balance) submits a signed
+   `key_switch` tx to the wallet's own address — encrypted_data
+   `{new_pubkey, aes_kat}` plus, when the node's proof_key policy
+   is on, `owner_cipher` + `owner_proof` from the new native
+   `key_switch_material` op (seeded encryption of 0 and its
+   `pvac_prove_amount` bound proof, blind =
+   sha256("octra:pvac:key_owner" || 0x00 || address); the wide
+   scalar rule follows proof_math). Fee comes from
+   `octra_recommendedFee("key_switch")`; message is
+   `encryption key switch | new_key:<sha256(pubkey)[..16]>`.
+   Accounts whose status requires the cipher-proof migration stop
+   with a plain-language message — this build does not produce
+   those proofs. Verified: host native build (both stacks) passes,
+   the existing native smoke test stays green, the new op produces
+   correctly prefixed owner material on the extended stack against
+   the live-shaped inputs, `flutter analyze` clean, Dart tests pass.
+   Not yet exercised: an actual devnet registration from the app
+   (needs a wallet with devnet funds for the key_switch fee).
+
 ## 12. Circle browser + Circle Studio (2026-12-06, v1.4.2)
 
 **Circle browser.** §11's viewer showed HTML as source; circles

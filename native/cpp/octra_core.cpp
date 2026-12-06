@@ -336,6 +336,35 @@ json register_pubkey(const json& payload) {
     };
 }
 
+json key_switch_material(const json& payload) {
+    PvacContextNative ctx(required_string(payload, "private_key_b64"));
+    auto seed = required_b64_32(payload, "seed_b64");
+    auto blind = required_b64_32(payload, "blind_b64");
+    const int wide = payload.value("wide", 0) ? 1 : 0;
+    CipherHandle cipher(pvac_enc_value_seeded(ctx.pubkey, ctx.seckey, 0, seed.data()));
+    if (!cipher.value) throw std::runtime_error("pvac_enc_value_seeded failed");
+    // pvac_prove_amount exists only in the extended stack's C API.
+    // The extended build is the one where the pvac namespace macro
+    // is renamed (see ext_defs.sh); the legacy stack compiles its
+    // bound-proof call instead — this op is only ever invoked on
+    // the extended profile, whose node requires the canonical
+    // key_switch transaction.
+#ifdef pvac
+    ZeroProofHandle proof(pvac_prove_amount(ctx.pubkey, ctx.seckey, cipher.value, 0,
+        blind.data(), PVAC_AMOUNT, wide));
+    if (!proof.value) throw std::runtime_error("pvac_prove_amount failed");
+#else
+    ZeroProofHandle proof(pvac_make_zero_proof_bound(ctx.pubkey, ctx.seckey,
+        cipher.value, 0, blind.data()));
+    if (!proof.value) throw std::runtime_error("pvac_make_zero_proof_bound failed");
+#endif
+    return {
+        {"operation", "key_switch_material"},
+        {"owner_cipher", encode_cipher(cipher.value)},
+        {"owner_proof", encode_zero_proof(proof.value)},
+    };
+}
+
 json fhe_encrypt(const json& payload) {
     PvacContextNative ctx(required_string(payload, "private_key_b64"));
     auto seed = required_b64_32(payload, "seed_b64");
@@ -619,6 +648,7 @@ json stealth_prepare_claim(const json& payload) {
 json run_privacy_operation(const json& payload) {
     const auto op = required_string(payload, "op");
     if (op == "register_pubkey") return register_pubkey(payload);
+    if (op == "key_switch_material") return key_switch_material(payload);
     if (op == "fhe_encrypt") return fhe_encrypt(payload);
     if (op == "fhe_decrypt") return fhe_decrypt(payload);
     if (op == "encrypt_balance") return encrypt_balance(payload);

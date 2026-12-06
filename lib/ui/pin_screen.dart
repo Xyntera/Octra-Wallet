@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 
 import '../wallet.dart';
 import 'wallet_setup.dart';
+import 'brand.dart';
 
 class PinScreen extends StatefulWidget {
   final bool isSettingPin;
@@ -365,7 +366,7 @@ class _PinScreenState extends State<PinScreen> {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [Color(0xFF03057C), Color(0xFF000000)],
+                colors: [Brand.accentDeep, Brand.bg],
               ),
             ),
             child: Stack(
@@ -381,8 +382,8 @@ class _PinScreenState extends State<PinScreen> {
                       decoration: BoxDecoration(
                         gradient: RadialGradient(
                           colors: [
-                            const Color(0xFF0A84FF).withValues(alpha: 0.20),
-                            const Color(0xFF0A84FF).withValues(alpha: 0),
+                            Brand.accent.withValues(alpha: 0.20),
+                            Brand.accent.withValues(alpha: 0),
                           ],
                         ),
                       ),
@@ -460,18 +461,7 @@ class _PinScreenState extends State<PinScreen> {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1C1C1E),
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: Colors.white12),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x66000000),
-            blurRadius: 24,
-            offset: Offset(0, 10),
-          ),
-        ],
-      ),
+      decoration: Brand.glassCard(),
       child: Column(
         children: [
           Container(
@@ -565,18 +555,7 @@ class _PinScreenState extends State<PinScreen> {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(22, 24, 22, 22),
-      decoration: BoxDecoration(
-        color: const Color(0xFF121216),
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: Colors.white12),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x55000000),
-            blurRadius: 24,
-            offset: Offset(0, 10),
-          ),
-        ],
-      ),
+      decoration: Brand.glassCard(color: Brand.surface),
       child: Column(
         children: [
           Row(
@@ -1014,18 +993,8 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
   }) {
     return Container(
       padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: const Color(0xFF121216),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Colors.white12),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x55000000),
-            blurRadius: 24,
-            offset: Offset(0, 10),
-          ),
-        ],
-      ),
+      decoration:
+          Brand.glassCard(radius: Brand.radiusPanel, color: Brand.surface),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1125,7 +1094,7 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
       backgroundColor: Colors.black,
       navigationBar: const CupertinoNavigationBar(
         middle: Text("Settings", style: TextStyle(color: Colors.white)),
-        backgroundColor: Color(0xCC1C1C1E),
+        backgroundColor: Brand.glass,
       ),
       child: SafeArea(
         child: ListView(
@@ -1381,15 +1350,15 @@ Widget _buildActionTile({
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
       decoration: BoxDecoration(
-        color: CupertinoColors.systemBlue.withValues(alpha: 0.12),
+        color: Brand.accent.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: CupertinoColors.systemBlue.withValues(alpha: 0.18),
+          color: Brand.accent.withValues(alpha: 0.18),
         ),
       ),
       child: Row(
         children: [
-          Icon(icon, color: CupertinoColors.systemBlue, size: 18),
+          Icon(icon, color: Brand.accent, size: 18),
           const SizedBox(width: 10),
           Text(
             title,
@@ -1468,9 +1437,9 @@ class _PressableKeyState extends State<_PressableKey> {
           width: 74,
           height: 74,
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: _pressed ? 0.14 : 0.06),
+            color: _pressed ? Brand.fillStrong : Brand.fill,
             shape: BoxShape.circle,
-            border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+            border: Border.all(color: Brand.stroke),
           ),
           child: Center(child: widget.child),
         ),

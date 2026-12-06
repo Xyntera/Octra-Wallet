@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 import '../wallet.dart';
+import 'brand.dart';
 
 class PortfolioTab extends StatefulWidget {
   const PortfolioTab({super.key});
@@ -37,7 +38,7 @@ class _PortfolioTabState extends State<PortfolioTab> {
           CupertinoSliverNavigationBar(
             largeTitle: Text('Portfolio',
                 style: GoogleFonts.outfit(color: Colors.white)),
-            backgroundColor: const Color(0xCC1C1C1E),
+            backgroundColor: Brand.glass,
             trailing: CupertinoButton(
               padding: EdgeInsets.zero,
               onPressed: () {
@@ -63,7 +64,7 @@ class _PortfolioTabState extends State<PortfolioTab> {
                   _PriceChartCard(ctrl: ctrl),
                   const SizedBox(height: 20),
                   _WalletBreakdownList(ctrl: ctrl),
-                  const SizedBox(height: 40),
+                  const SizedBox(height: 118),
                 ],
               ),
             ),
@@ -93,30 +94,31 @@ class _TotalValueCard extends StatelessWidget {
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            const Color(0xFF0A84FF).withValues(alpha: 0.25),
+            Brand.accent.withValues(alpha: 0.25),
             Colors.transparent
           ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
-        borderRadius: BorderRadius.circular(20),
-        border:
-            Border.all(color: const Color(0xFF0A84FF).withValues(alpha: 0.3)),
+        borderRadius: BorderRadius.circular(Brand.radiusCard),
+        border: Border.all(color: Brand.accent.withValues(alpha: 0.3)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x400A84FF),
+            blurRadius: 28,
+            offset: Offset(0, 12),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Total Value',
-              style: GoogleFonts.outfit(
-                  color: CupertinoColors.systemGrey, fontSize: 14)),
+          Text('TOTAL VALUE', style: Brand.eyebrow()),
           const SizedBox(height: 8),
           if (ctrl.octPrice == 0.0)
             Text(
               '—',
-              style: GoogleFonts.outfit(
-                  color: Colors.white,
-                  fontSize: 36,
-                  fontWeight: FontWeight.bold),
+              style: Brand.display(),
             )
           else
             TweenAnimationBuilder<double>(
@@ -125,10 +127,7 @@ class _TotalValueCard extends StatelessWidget {
               curve: Curves.easeOutCubic,
               builder: (context, value, _) => Text(
                 '\$${_fmtUsd(value)}',
-                style: GoogleFonts.outfit(
-                    color: Colors.white,
-                    fontSize: 36,
-                    fontWeight: FontWeight.bold),
+                style: Brand.display(),
               ),
             ),
           const SizedBox(height: 4),
@@ -152,7 +151,7 @@ class _TotalValueCard extends StatelessWidget {
                   color: up
                       ? CupertinoColors.activeGreen.withValues(alpha: 0.15)
                       : CupertinoColors.destructiveRed.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(999),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -215,10 +214,7 @@ class _PriceChartCardState extends State<_PriceChartCard> {
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1C1C1E),
-        borderRadius: BorderRadius.circular(20),
-      ),
+      decoration: Brand.glassCard(radius: Brand.radiusPanel),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -234,7 +230,7 @@ class _PriceChartCardState extends State<_PriceChartCard> {
                 Text(
                   '\$${_fmtPrice(history[_touchedIndex!][1])}',
                   style: GoogleFonts.outfit(
-                      color: const Color(0xFF0A84FF),
+                      color: Brand.accent,
                       fontSize: 14,
                       fontWeight: FontWeight.w600),
                 ),
@@ -246,7 +242,7 @@ class _PriceChartCardState extends State<_PriceChartCard> {
             child: loading && !hasData
                 ? Container(
                     decoration: BoxDecoration(
-                      color: const Color(0xFF2C2C2E),
+                      color: Brand.cardElevated,
                       borderRadius: BorderRadius.circular(12),
                     ),
                   )
@@ -316,7 +312,7 @@ class _PriceChartCardState extends State<_PriceChartCard> {
             });
           },
           touchTooltipData: LineTouchTooltipData(
-            getTooltipColor: (_) => const Color(0xFF2C2C2E),
+            getTooltipColor: (_) => Brand.cardElevated,
             getTooltipItems: (spots) => spots
                 .map((s) => LineTooltipItem(
                       '\$${_fmtPrice(s.y)}',
@@ -331,15 +327,15 @@ class _PriceChartCardState extends State<_PriceChartCard> {
             spots: spots,
             isCurved: true,
             curveSmoothness: 0.3,
-            color: const Color(0xFF0A84FF),
+            color: Brand.accent,
             barWidth: 2.5,
             dotData: const FlDotData(show: false),
             belowBarData: BarAreaData(
               show: true,
               gradient: LinearGradient(
                 colors: [
-                  const Color(0xFF0A84FF).withValues(alpha: 0.3),
-                  const Color(0xFF0A84FF).withValues(alpha: 0.0),
+                  Brand.accent.withValues(alpha: 0.3),
+                  Brand.accent.withValues(alpha: 0.0),
                 ],
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
@@ -383,7 +379,7 @@ class _WalletBreakdownList extends StatelessWidget {
             margin: const EdgeInsets.only(bottom: 10),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
-              color: const Color(0xFF1C1C1E),
+              color: Brand.card,
               borderRadius: BorderRadius.circular(14),
               border: isActive
                   ? Border.all(

@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'brand.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 class ScannerPage extends StatefulWidget {
@@ -23,7 +24,7 @@ class _ScannerPageState extends State<ScannerPage> {
     return CupertinoPageScaffold(
       navigationBar: const CupertinoNavigationBar(
         middle: Text("Scan Address"),
-        backgroundColor: Color(0xCC1C1C1E),
+        backgroundColor: Brand.glass,
       ),
       child: Stack(
         children: [

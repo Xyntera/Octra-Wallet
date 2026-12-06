@@ -9,6 +9,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../wallet.dart';
 import 'home.dart';
 import 'success_animation.dart';
+import 'brand.dart';
 import 'pin_screen.dart';
 
 class WalletSetupPage extends StatefulWidget {
@@ -180,7 +181,7 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [Color(0xFF1C1C1E), Color(0xFF000000)],
+            colors: [Brand.card, Brand.bg],
           ),
         ),
         child: SafeArea(
@@ -297,9 +298,9 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
     final privKey = _generatedData!['privateKeyBase64']!;
 
     return CupertinoPageScaffold(
-      backgroundColor: const Color(0xFF000000),
+      backgroundColor: Brand.bg,
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xCC1C1C1E),
+        backgroundColor: Brand.glass,
         middle: Text('Backup Wallet',
             style: GoogleFonts.outfit(color: CupertinoColors.white)),
       ),
@@ -318,7 +319,7 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1C1C1E),
+                  color: Brand.card,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
                       color: CupertinoColors.systemGrey.withValues(alpha: 0.2)),
@@ -351,7 +352,7 @@ class _WalletSetupPageState extends State<WalletSetupPage> {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1C1C1E),
+                  color: Brand.card,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
                       color: CupertinoColors.systemGrey.withValues(alpha: 0.2)),

@@ -1255,7 +1255,9 @@ class _SecuritySettingsPageState extends State<SecuritySettingsPage> {
                       : 'https://octra.network',
                   controller: _rpcController,
                   helper:
-                      'Transactions, balances, history, and contract calls use this endpoint.',
+                      'Transactions, balances, history, and contract calls use this endpoint. '
+                      'A gateway origin (https://octra.network) or any node address works — '
+                      'enter a node as http://IP:8080 or a full …/rpc URL to broadcast through that node directly.',
                 ),
                 const SizedBox(height: 14),
                 _buildField(

@@ -12,6 +12,7 @@ import 'native/pvac_worker.dart';
 import 'rpc.dart';
 import 'models.dart';
 import 'utils/derivation.dart' as crypto_utils;
+import 'utils/circle_sealed.dart';
 import 'utils/vault.dart';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -1326,19 +1327,60 @@ class WalletController extends ChangeNotifier {
     return fallback;
   }
 
-  // --- Circles (read-only viewer, v1.4) ---
+  // --- Circles (viewer, v1.4; signed + sealed reads v1.4.2) ---
 
-  /// Public metadata for a circle (the unauthenticated `circle_info`
-  /// read the official web client uses). Throws a StateError carrying
-  /// the node's message ("circle not found", "method not found", ...)
-  /// for the UI to present.
+  /// Builds the wallet-signed authorization for a circle read, the
+  /// scheme behind the node's `...Auth` RPC variants (upstream
+  /// tx_builder.hpp `sign_circle_read_request`): the message is the
+  /// domain "octra_circle_auth_v2" followed by "|len:field" for
+  /// [op, circle_id, address, subject], Ed25519-signed with the
+  /// active wallet's key. Returns [address, pubkeyB64, sigB64] to
+  /// append to the RPC params.
+  Future<List<String>> _circleReadAuth(
+      String op, String circleId, String subject) async {
+    final wallet = currentWallet;
+    if (wallet == null) throw StateError('No wallet loaded.');
+    final frame = StringBuffer('octra_circle_auth_v2');
+    for (final field in [op, circleId, wallet.address, subject]) {
+      frame.write('|${utf8.encode(field).length}:$field');
+    }
+    return [
+      wallet.address,
+      await _walletPublicKeyBase64(wallet),
+      await _signMessageBase64(wallet, frame.toString()),
+    ];
+  }
+
+  /// Public metadata for a circle. Tries the unauthenticated
+  /// `circle_info` read first (as the official web client does) and
+  /// falls back to the wallet-signed `octra_circleInfoAuth` when the
+  /// node refuses the public read. Throws a StateError carrying a
+  /// plain-language message for the UI to present.
   Future<Map<String, dynamic>> fetchCircleInfo(String circleId) async {
     final res = await rpc.rpcCall('circle_info', [circleId]);
     final err = rpc.rpcError(res);
-    if (err != null) throw StateError(err);
-    final result = rpc.rpcResult(res);
-    if (result is Map) return Map<String, dynamic>.from(result);
-    throw StateError('Unexpected response from the node');
+    if (err == null) {
+      final result = rpc.rpcResult(res);
+      if (result is Map) return Map<String, dynamic>.from(result);
+      throw StateError(
+          'The node returned an unexpected response. Try again later.');
+    }
+    if (err.contains('not found') || currentWallet == null) {
+      throw StateError(err);
+    }
+    try {
+      final auth = await _circleReadAuth('octra_circle_info', circleId, '');
+      final authRes = await rpc
+          .rpcCall('octra_circleInfoAuth', [circleId, ...auth]);
+      final authErr = rpc.rpcError(authRes);
+      if (authErr != null) throw StateError(authErr);
+      final result = rpc.rpcResult(authRes);
+      if (result is Map) return Map<String, dynamic>.from(result);
+      throw StateError(
+          'The node returned an unexpected response. Try again later.');
+    } catch (_) {
+      throw StateError(err);
+    }
   }
 
   /// Program info for a circle; null when the node does not serve it.
@@ -1354,14 +1396,29 @@ class WalletController extends ChangeNotifier {
     }
   }
 
-  /// Object refs of a circle. Object reads currently require an
-  /// authenticated member read on the node, so this usually returns
-  /// the node's error in [error]; when a network serves the list
-  /// unauthenticated, [refs] carries the object references.
+  /// Object refs of a circle. The public list read is tried first;
+  /// when the node requires an authenticated read, the wallet-signed
+  /// `octra_circleObjectListAuth` variant is used (the only form the
+  /// official client attempts). A refusal from both is returned in
+  /// [error].
   Future<(List<String> refs, String? error)> fetchCircleObjectRefs(
       String circleId) async {
-    final res = await rpc.rpcCall('octra_circleObjectList', [circleId]);
-    final err = rpc.rpcError(res);
+    var res = await rpc.rpcCall('octra_circleObjectList', [circleId]);
+    var err = rpc.rpcError(res);
+    if (err != null && currentWallet != null) {
+      try {
+        final auth =
+            await _circleReadAuth('octra_circle_object_list', circleId, '');
+        final authRes = await rpc
+            .rpcCall('octra_circleObjectListAuth', [circleId, ...auth]);
+        if (rpc.rpcError(authRes) == null) {
+          res = authRes;
+          err = null;
+        }
+      } catch (_) {
+        // Keep the public read's error.
+      }
+    }
     if (err != null) return (<String>[], err);
     final result = rpc.rpcResult(res);
     final refs = <String>[];
@@ -1386,6 +1443,76 @@ class WalletController extends ChangeNotifier {
 
     collect(result);
     return (refs, null);
+  }
+
+  /// Opens one resource of a circle at [path] (default /index.html),
+  /// mirroring the official client's simple viewing mode. Public
+  /// circles serve the asset body directly (`circle_asset`). Sealed
+  /// circles (`sealedMode`, from the circle's resource_mode) serve
+  /// only ciphertext: it is fetched by resource key — the public
+  /// read first, then the wallet-signed
+  /// `octra_circleAssetCiphertextByResourceKeyAuth` — and decrypted
+  /// locally with [passphrase], which never leaves the device.
+  /// Throws a StateError/FormatException with a plain-language
+  /// message on failure.
+  Future<({Uint8List bytes, String contentType, bool sealed})>
+      openCircleResource(
+    String circleId, {
+    String path = '/index.html',
+    required bool sealedMode,
+    String passphrase = '',
+  }) async {
+    final normalized = normalizeCircleResourcePath(path);
+    if (!sealedMode) {
+      final res = await rpc.rpcCall('circle_asset', [circleId, normalized]);
+      final err = rpc.rpcError(res);
+      if (err != null) throw StateError(err);
+      final result = rpc.rpcResult(res);
+      if (result is! Map) {
+        throw StateError(
+            'The node returned an unexpected response. Try again later.');
+      }
+      final map = Map<String, dynamic>.from(result);
+      final bodyB64 = map['body_b64']?.toString() ?? '';
+      return (
+        bytes: Uint8List.fromList(base64Decode(bodyB64)),
+        contentType: (map['content_type'] ?? '').toString(),
+        sealed: false,
+      );
+    }
+    if (passphrase.isEmpty) {
+      throw StateError('This circle\'s resources are sealed — enter '
+          'the sealed read passphrase to open them.');
+    }
+    final resourceKey = circleResourceKey(circleId, normalized);
+    var res = await rpc.rpcCall(
+        'circle_asset_ciphertext_by_resource_key', [circleId, resourceKey]);
+    if (rpc.rpcError(res) != null && currentWallet != null) {
+      final auth = await _circleReadAuth(
+          'octra_circle_asset_ciphertext_by_resource_key',
+          circleId,
+          'resource_key|$resourceKey');
+      res = await rpc.rpcCall('octra_circleAssetCiphertextByResourceKeyAuth',
+          [circleId, resourceKey, ...auth]);
+    }
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is! Map) {
+      throw StateError(
+          'The node returned an unexpected response. Try again later.');
+    }
+    final asset = Map<String, dynamic>.from(result);
+    final bytes = await decryptSealedAsset(
+      circleId: circleId,
+      asset: asset,
+      passphrase: passphrase,
+    );
+    return (
+      bytes: bytes,
+      contentType: (asset['content_type'] ?? '').toString(),
+      sealed: true,
+    );
   }
 
   String get _recentCirclesKey => 'recent_circles_$networkProfileSync';

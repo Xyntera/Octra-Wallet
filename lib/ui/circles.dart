@@ -1,21 +1,27 @@
+import 'dart:convert';
+
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart' show Colors;
+import 'package:flutter/material.dart' show Colors, SelectableText;
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
+import '../utils/circle_sealed.dart';
 import '../wallet.dart';
 import 'brand.dart';
 import 'scanner.dart';
 
-/// Circles viewer (v1.4, read-only): look up any Octra circle by id
-/// or `oct://` URI and inspect its public metadata, program info and
-/// object references — the same unauthenticated reads the official
-/// web client uses. Object browsing itself requires an authenticated
-/// member read on the node today; when the node asks for that, the
-/// page says so instead of failing. Recently viewed circles are kept
-/// per network for quick re-opening.
+/// Circles viewer (v1.4; signed + sealed reads v1.4.2): look up any
+/// Octra circle by id or `oct://` URI, inspect its public metadata,
+/// program info and object references, and open its resources.
+/// Reads mirror the official web client: public reads first, then
+/// the wallet-signed `...Auth` variants when the node requires an
+/// authenticated read. Circles in `sealed_read` mode serve only
+/// ciphertext — opening a resource then needs the sealed read
+/// passphrase, which derives the decryption key locally and never
+/// leaves the device. Recently viewed circles are kept per network
+/// for quick re-opening.
 class CirclesPage extends StatefulWidget {
   const CirclesPage({super.key});
 
@@ -25,6 +31,9 @@ class CirclesPage extends StatefulWidget {
 
 class _CirclesPageState extends State<CirclesPage> {
   final TextEditingController _input = TextEditingController();
+  final TextEditingController _path =
+      TextEditingController(text: '/index.html');
+  final TextEditingController _passphrase = TextEditingController();
   bool _loading = false;
   String? _error;
   Map<String, dynamic>? _info;
@@ -32,6 +41,11 @@ class _CirclesPageState extends State<CirclesPage> {
   List<String> _objectRefs = const [];
   String? _objectsError;
   List<String> _recents = const [];
+  bool _resourceLoading = false;
+  String? _resourceError;
+  Uint8List? _resourceBytes;
+  String _resourceContentType = '';
+  bool _resourceSealed = false;
 
   @override
   void initState() {
@@ -42,6 +56,8 @@ class _CirclesPageState extends State<CirclesPage> {
   @override
   void dispose() {
     _input.dispose();
+    _path.dispose();
+    _passphrase.dispose();
     super.dispose();
   }
 
@@ -67,6 +83,18 @@ class _CirclesPageState extends State<CirclesPage> {
     return null;
   }
 
+  /// The resource path of an `oct://<id>/path` URI, or null when the
+  /// input carries no path.
+  static String? parseCirclePath(String raw) {
+    var value = raw.trim();
+    if (!value.startsWith('oct://')) return null;
+    value = value.substring('oct://'.length);
+    final slash = value.indexOf('/');
+    if (slash < 0) return null;
+    final path = value.substring(slash);
+    return path.isEmpty ? null : path;
+  }
+
   Future<void> _open(String rawInput) async {
     final ctrl = context.read<WalletController>();
     final id = parseCircleId(rawInput);
@@ -78,6 +106,8 @@ class _CirclesPageState extends State<CirclesPage> {
       });
       return;
     }
+    final uriPath = parseCirclePath(rawInput);
+    if (uriPath != null) _path.text = uriPath;
     setState(() {
       _loading = true;
       _error = null;
@@ -85,6 +115,10 @@ class _CirclesPageState extends State<CirclesPage> {
       _program = null;
       _objectRefs = const [];
       _objectsError = null;
+      _resourceError = null;
+      _resourceBytes = null;
+      _resourceContentType = '';
+      _resourceSealed = false;
     });
     try {
       final info = await ctrl.fetchCircleInfo(id);
@@ -113,6 +147,46 @@ class _CirclesPageState extends State<CirclesPage> {
             : message.toLowerCase().contains('method')
                 ? 'Circles are not supported on this network yet.'
                 : message;
+      });
+    }
+  }
+
+  Future<void> _openResource() async {
+    final ctrl = context.read<WalletController>();
+    final info = _info;
+    if (info == null) return;
+    final circleId = (info['circle_id'] ?? '').toString();
+    if (circleId.isEmpty) return;
+    setState(() {
+      _resourceLoading = true;
+      _resourceError = null;
+      _resourceBytes = null;
+    });
+    try {
+      final result = await ctrl.openCircleResource(
+        circleId,
+        path: _path.text,
+        sealedMode: info['resource_mode']?.toString() == 'sealed_read',
+        passphrase: _passphrase.text,
+      );
+      if (!mounted) return;
+      setState(() {
+        _resourceLoading = false;
+        _resourceBytes = result.bytes;
+        _resourceContentType = result.contentType;
+        _resourceSealed = result.sealed;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final message = e
+          .toString()
+          .replaceFirst('Bad state: ', '')
+          .replaceFirst('FormatException: ', '');
+      setState(() {
+        _resourceLoading = false;
+        _resourceError = message.contains('not found')
+            ? 'No resource at that path in this circle.'
+            : message;
       });
     }
   }
@@ -186,7 +260,9 @@ class _CirclesPageState extends State<CirclesPage> {
             const SizedBox(height: 10),
             Text(
               'Circles are Octra\'s private app spaces. Paste a circle '
-              'id or oct:// URI to inspect its public metadata.',
+              'id or oct:// URI to inspect it and open its resources. '
+              'Sealed circles ask for their read passphrase — it never '
+              'leaves your device.',
               style: Brand.body(color: Brand.textSecondary),
             ),
             const SizedBox(height: 20),
@@ -248,6 +324,8 @@ class _CirclesPageState extends State<CirclesPage> {
               ],
               const SizedBox(height: 16),
               _objectsCard(),
+              const SizedBox(height: 16),
+              _resourceCard(),
             ] else if (!_loading && _recents.isNotEmpty) ...[
               const SizedBox(height: 24),
               Text('RECENTLY VIEWED', style: Brand.eyebrow()),
@@ -448,9 +526,8 @@ class _CirclesPageState extends State<CirclesPage> {
           if (_objectsError != null)
             Text(
               _objectsError!.toLowerCase().contains('auth')
-                  ? 'Object browsing needs an authenticated member read '
-                      'on the node — that arrives in a later update. '
-                      'Identity and program info above are public.'
+                  ? 'The node refused both the public and the '
+                      'wallet-signed object read for this circle.'
                   : _objectsError!,
               style: Brand.body(color: Brand.textSecondary),
             )
@@ -463,5 +540,103 @@ class _CirclesPageState extends State<CirclesPage> {
         ],
       ),
     ).animate().fadeIn(duration: 280.ms).slideY(begin: 0.04);
+  }
+
+  Widget _resourceCard() {
+    final sealedMode = _info?['resource_mode']?.toString() == 'sealed_read';
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: Brand.glassCard(radius: Brand.radiusPanel),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Open resource', style: Brand.headline()),
+          const SizedBox(height: 6),
+          Text(
+            sealedMode
+                ? 'This circle is sealed: resources are served as '
+                    'ciphertext and decrypted here with the read '
+                    'passphrase.'
+                : 'Fetch a file from this circle, e.g. its index page.',
+            style: Brand.body(color: Brand.textSecondary),
+          ),
+          const SizedBox(height: 14),
+          CupertinoTextField(
+            controller: _path,
+            placeholder: '/index.html',
+            placeholderStyle: GoogleFonts.outfit(color: Brand.textTertiary),
+            style: GoogleFonts.outfit(color: Colors.white, fontSize: 14),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            decoration: Brand.input(),
+            onSubmitted: (_) => _openResource(),
+          ),
+          const SizedBox(height: 10),
+          CupertinoTextField(
+            controller: _passphrase,
+            placeholder: 'Sealed read passphrase (sealed circles only)',
+            placeholderStyle: GoogleFonts.outfit(color: Brand.textTertiary),
+            style: GoogleFonts.outfit(color: Colors.white, fontSize: 14),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            decoration: Brand.input(),
+            obscureText: true,
+            onSubmitted: (_) => _openResource(),
+          ),
+          const SizedBox(height: 12),
+          CupertinoButton.filled(
+            onPressed: _resourceLoading ? null : _openResource,
+            child: _resourceLoading
+                ? const CupertinoActivityIndicator(color: Colors.white)
+                : const Text('Open'),
+          ),
+          if (_resourceError != null) ...[
+            const SizedBox(height: 12),
+            Text(_resourceError!,
+                style: Brand.body(color: Brand.red)),
+          ],
+          if (_resourceBytes != null) ...[
+            const SizedBox(height: 14),
+            Text(
+              '${_resourceContentType.isEmpty ? 'application/octet-stream' : _resourceContentType}'
+              ' · ${_resourceBytes!.length} bytes'
+              '${_resourceSealed ? ' · sealed — decrypted on this device' : ''}',
+              style: Brand.caption(),
+            ),
+            const SizedBox(height: 10),
+            _resourceBody(),
+          ],
+        ],
+      ),
+    ).animate().fadeIn(duration: 280.ms).slideY(begin: 0.04);
+  }
+
+  Widget _resourceBody() {
+    final bytes = _resourceBytes!;
+    if (isTextContentType(_resourceContentType)) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 420),
+        child: SingleChildScrollView(
+          child: SelectableText(
+            utf8.decode(bytes, allowMalformed: true),
+            style: GoogleFonts.outfit(
+              color: Colors.white,
+              fontSize: 12.5,
+              height: 1.45,
+            ),
+          ),
+        ),
+      );
+    }
+    if (_resourceContentType.toLowerCase().startsWith('image/')) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(Brand.radiusRow),
+        child: Image.memory(bytes, fit: BoxFit.contain),
+      );
+    }
+    return Text(
+      'Loaded ${_resourceBytes!.length} bytes of binary content.',
+      style: Brand.body(color: Brand.textSecondary),
+    );
   }
 }

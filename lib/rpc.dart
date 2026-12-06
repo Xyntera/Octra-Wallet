@@ -32,6 +32,38 @@ class RpcClient {
     _client.close();
   }
 
+  /// The full JSON-RPC endpoint for the configured URL, following the
+  /// upstream webcli model where the configured value IS the endpoint:
+  /// a URL that already carries a path (…/rpc) is used verbatim, and so
+  /// is a bare node address with an explicit port (http://IP:8080 — a
+  /// node serves JSON-RPC at its root, which is how a transaction can
+  /// be broadcast through any node instead of a gateway). Only a bare
+  /// gateway origin (https://octra.network) gets /rpc appended.
+  String get endpointUrl {
+    var base = baseUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    final uri = Uri.tryParse(base);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return '$base/rpc';
+    final hasPath = uri.path.isNotEmpty && uri.path != '/';
+    if (hasPath || uri.hasPort) return base;
+    return '$base/rpc';
+  }
+
+  /// The devnet scanner endpoint for history/token reads, mirroring
+  /// upstream webcli's history_url policy: on devnet.octrascan.io the
+  /// allowlisted scanner reads (octra_transactionsByAddress,
+  /// octra_tokensByAddress) are served from /scanner/rpc, which stays
+  /// up independently of the general /rpc gateway.
+  String? get scannerUrl {
+    final uri = Uri.tryParse(endpointUrl);
+    if (uri != null && uri.host == 'devnet.octrascan.io') {
+      return 'https://devnet.octrascan.io/scanner/rpc';
+    }
+    return null;
+  }
+
   /// Basic Request
   Future<RpcResponse> req(String method, String path, {dynamic data}) async {
     final url = Uri.parse('$baseUrl$path');
@@ -109,6 +141,36 @@ class RpcClient {
     String method,
     List<dynamic> params, {
     int timeoutSeconds = 30,
+    bool scanner = false,
+  }) async {
+    if (scanner) {
+      final scan = scannerUrl;
+      if (scan != null) {
+        final res = await _rpcCallAt(scan, method, params,
+            timeoutSeconds: timeoutSeconds);
+        // The scanner allowlist can change; if it refuses the method,
+        // fall back to the general endpoint rather than failing the read.
+        if (!_isScannerRefusal(res)) return res;
+      }
+    }
+    return _rpcCallAt(endpointUrl, method, params,
+        timeoutSeconds: timeoutSeconds);
+  }
+
+  bool _isScannerRefusal(RpcResponse res) {
+    final body = res.json;
+    if (body is Map && body['error'] is Map) {
+      final message = (body['error'] as Map)['message']?.toString() ?? '';
+      return message.contains('not allowed');
+    }
+    return false;
+  }
+
+  Future<RpcResponse> _rpcCallAt(
+    String url,
+    String method,
+    List<dynamic> params, {
+    int timeoutSeconds = 30,
   }) async {
     // Retry transient failures with backoff, mirroring upstream webcli's
     // rpc_retry behaviour (Nov 2026: "retry busy RPC" / "retry temporary
@@ -121,7 +183,8 @@ class RpcClient {
     var last = RpcResponse(0, 'no attempt made', null);
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       if (attempt > 0) await Future.delayed(delays[attempt - 1]);
-      last = await _rpcCallOnce(method, params, timeoutSeconds: timeoutSeconds);
+      last = await _rpcCallOnce(url, method, params,
+          timeoutSeconds: timeoutSeconds);
       final retryable = last.statusCode == 0 ||
           last.statusCode == 429 ||
           last.statusCode >= 500;
@@ -133,15 +196,16 @@ class RpcClient {
   }
 
   Future<RpcResponse> _rpcCallOnce(
+    String url,
     String method,
     List<dynamic> params, {
     int timeoutSeconds = 30,
   }) async {
-    final url = Uri.parse('$baseUrl/rpc');
+    final uri = Uri.parse(url);
     try {
       final response = await _client
           .post(
-            url,
+            uri,
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
               'jsonrpc': '2.0',
@@ -175,10 +239,35 @@ class RpcClient {
     return null;
   }
 
+  /// The user-facing error for a response, or null when the response
+  /// carries a usable JSON-RPC payload. Node-authored JSON-RPC errors
+  /// surface their message; transport and HTTP failures are mapped to
+  /// plain language here so raw node output (banner text, nginx error
+  /// pages, exception strings) never reaches the UI.
   String? rpcError(RpcResponse response) {
     final body = response.json;
-    if (body is Map && body['error'] != null) return body['error'].toString();
-    if (response.statusCode == 0) return response.text;
+    if (body is Map && body['error'] != null) {
+      final error = body['error'];
+      if (error is Map && error['message'] != null) {
+        return error['message'].toString();
+      }
+      return error.toString();
+    }
+    if (response.statusCode == 0) {
+      return 'Could not reach the node. Check your connection and try again.';
+    }
+    if (response.statusCode == 429) {
+      return 'The node is busy (rate limited). Wait a moment and try again.';
+    }
+    if (response.statusCode >= 400) {
+      return 'The node is unavailable right now. Try again later.';
+    }
+    if (body == null && response.text.trim().isNotEmpty) {
+      // HTTP 200 with a non-JSON body (e.g. a node banner page): the
+      // endpoint did not answer as a JSON-RPC service.
+      return 'The node returned an unreadable response. It may be syncing '
+          'or busy — try again later.';
+    }
     return null;
   }
 
@@ -261,6 +350,7 @@ class RpcClient {
       'octra_transactionsByAddress',
       [address, limit, offset],
       timeoutSeconds: 20,
+      scanner: true,
     );
     final rpcBody = rpcResult(rpcRes);
     if (rpcBody is Map<String, dynamic>) return rpcBody;
@@ -393,7 +483,7 @@ class RpcClient {
 
   Future<List<dynamic>> tokensByAddressRpc(String walletAddress) async {
     final res = await rpcCall('octra_tokensByAddress', [walletAddress],
-        timeoutSeconds: 15);
+        timeoutSeconds: 15, scanner: true);
     final body = rpcResult(res);
     if (body is Map && body['tokens'] is List) return body['tokens'] as List;
     if (body is List) return body;

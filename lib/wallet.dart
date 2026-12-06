@@ -249,9 +249,40 @@ class WalletController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Upstream-aligned passcode rules (webcli): 8–64 characters;
+  /// under 15 characters it must mix a letter, a digit and a
+  /// special character. Returns a user-facing error, or null when
+  /// the passcode is acceptable. Applies to NEW passcodes only —
+  /// existing PINs keep working for unlock.
+  static String? passcodeError(String value) {
+    if (value.length < 8) return 'Use at least 8 characters';
+    if (value.length > 64) return 'Use at most 64 characters';
+    if (value.length < 15) {
+      final hasLetter = value.contains(RegExp(r'[A-Za-z]'));
+      final hasDigit = value.contains(RegExp(r'[0-9]'));
+      final hasSpecial = value.contains(RegExp(r'[^A-Za-z0-9]'));
+      if (!hasLetter || !hasDigit || !hasSpecial) {
+        return 'Under 15 characters, mix a letter, a digit and a '
+            'symbol — or use 15+ characters';
+      }
+    }
+    return null;
+  }
+
+  /// 'passphrase' when the current passcode was set under the new
+  /// rules, 'pin4' or null for legacy/short PINs. The lock screen
+  /// uses this hint to pick its entry mode; it is not a secret.
+  Future<String?> pinKind() => _storage.read(key: 'pin_kind');
+
   Future<void> setPin(String pin) async {
     _hasPinCache = true;
     await _storage.write(key: 'pin_configured', value: 'true');
+    await _storage.write(
+        key: 'pin_kind',
+        value: (pin.length == 4 &&
+                pin.codeUnits.every((u) => u >= 48 && u <= 57))
+            ? 'pin4'
+            : 'passphrase');
     await _storePinVerifier(pin);
     await _storage.delete(key: 'user_pin');
     await setSecurityEnabled(true);
@@ -963,6 +994,99 @@ class WalletController extends ChangeNotifier {
     registerCurrentPvacInBackground();
   }
 
+  /// Adds a watch-only wallet for [address]: balances and history
+  /// work, but the wallet holds no keys and every signing path
+  /// refuses. Returns false when the address fails the sanity
+  /// check used across the app.
+  Future<bool> addWatchWallet(String address) async {
+    final clean = address.trim();
+    if (!clean.startsWith('oct') || clean.length < 40 || clean.length > 64) {
+      return false;
+    }
+    if (wallets.any((w) => w.address == clean)) {
+      _refreshSerial++;
+      currentWallet = wallets.firstWhere((w) => w.address == clean);
+      _clearWalletScopedState();
+      notifyListeners();
+      await refresh();
+      return true;
+    }
+    final colors = [
+      0xFF357AF6, 0xFF32D74B, 0xFFFF9F0A, 0xFFFF375F, 0xFFBF5AF2,
+      0xFFFFD60A, 0xFF64D2FF, 0xFF8E8E93, 0xFF007AFF, 0xFF5856D6,
+      0xFFFF2D55, 0xFFAF52DE
+    ];
+    final watch = Wallet(
+      address: clean,
+      privateKeyBase64: '',
+      name: 'Watch ${wallets.length + 1}',
+      color: colors[wallets.length % colors.length],
+      watchOnly: true,
+    );
+    wallets.add(watch);
+    _refreshSerial++;
+    currentWallet = watch;
+    _clearWalletScopedState();
+    await _saveWallets();
+    notifyListeners();
+    await refresh();
+    return true;
+  }
+
+  /// Encrypted backup file (as text): every wallet in the vault,
+  /// encrypted with a user passphrase using the vault's own KDF +
+  /// AES-256-GCM. The envelope is self-describing JSON.
+  Future<String> exportEncryptedBackup(String passphrase) async {
+    final salt = randomBytes(16);
+    final key = await deriveVaultKeyFromPin(passphrase, salt);
+    final payload = jsonEncode({
+      'kind': 'octra-wallet-backup',
+      'version': 1,
+      'wallets': wallets.map((w) => w.toJson()).toList(),
+    });
+    final blob = await encryptTextWithKey(payload, key);
+    return encodeVaultEnvelope(WalletVaultEnvelope(
+      version: 1,
+      mode: 'backup',
+      blobB64: blob,
+      saltB64: base64Encode(salt),
+    ));
+  }
+
+  /// Restores wallets from an encrypted backup made by
+  /// [exportEncryptedBackup]. Existing addresses are skipped.
+  /// Returns how many wallets were added. Throws on a wrong
+  /// passphrase or a malformed backup.
+  Future<int> importEncryptedBackup(
+      String envelopeJson, String passphrase) async {
+    final envelope = decodeVaultEnvelope(envelopeJson.trim());
+    if (envelope == null || envelope.mode != 'backup' ||
+        envelope.saltB64 == null) {
+      throw StateError('That is not an Octra Wallet backup');
+    }
+    final key = await deriveVaultKeyFromPin(
+        passphrase, base64Decode(envelope.saltB64!));
+    final payload = await decryptTextWithKey(envelope.blobB64, key);
+    final decoded = jsonDecode(payload);
+    if (decoded is! Map || decoded['kind'] != 'octra-wallet-backup') {
+      throw StateError('That is not an Octra Wallet backup');
+    }
+    var added = 0;
+    for (final entry in (decoded['wallets'] as List? ?? const [])) {
+      if (entry is! Map) continue;
+      final wallet =
+          Wallet.fromJson(Map<String, dynamic>.from(entry));
+      if (wallets.any((w) => w.address == wallet.address)) continue;
+      wallets.add(wallet);
+      added++;
+    }
+    if (added > 0) {
+      await _saveWallets();
+      notifyListeners();
+    }
+    return added;
+  }
+
   Future<void> updateWallet(String address, {String? name, int? color}) async {
     final index = wallets.indexWhere((w) => w.address == address);
     if (index == -1) return;
@@ -975,6 +1099,7 @@ class WalletController extends ChangeNotifier {
       name: name ?? old.name,
       color: color ?? old.color,
       accountIndex: old.accountIndex,
+      watchOnly: old.watchOnly,
     );
 
     if (currentWallet?.address == address) {
@@ -3083,6 +3208,10 @@ class WalletController extends ChangeNotifier {
   }) async {
     wallet ??= currentWallet;
     if (wallet == null || !nativeCore.isAvailable) return false;
+    if (wallet.watchOnly || wallet.privateKeyBase64.isEmpty) {
+      // Watch-only wallets have no PVAC key to register.
+      return false;
+    }
 
     // Fast path: skip key derivation + RPC check if recently confirmed.
     if (_isPvacCached(wallet.address)) {
@@ -3491,6 +3620,11 @@ class WalletController extends ChangeNotifier {
     Wallet wallet,
     Map<String, dynamic> payload,
   ) async {
+    if (wallet.watchOnly || wallet.privateKeyBase64.isEmpty) {
+      throw StateError(
+          'This is a watch-only wallet — it holds no keys on this '
+          'device and cannot sign. Import the wallet to spend.');
+    }
     if (!await _walletMatchesPrivateKey(wallet)) {
       throw StateError(
           'Selected wallet address does not match its private key');

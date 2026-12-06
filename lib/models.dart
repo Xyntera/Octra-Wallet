@@ -11,6 +11,10 @@ class Wallet {
   /// v1.3.0 have no index and default to 0.
   final int accountIndex;
 
+  /// Watch-only wallets hold an address and no keys: balances and
+  /// history work, signing is refused everywhere.
+  final bool watchOnly;
+
   Wallet({
     required this.address,
     required this.privateKeyBase64,
@@ -18,6 +22,7 @@ class Wallet {
     String? name,
     int? color,
     this.accountIndex = 0,
+    this.watchOnly = false,
   }) :
     name = name ?? "Wallet",
     color = color ?? 0xFF357AF6; // System Blue default
@@ -29,6 +34,7 @@ class Wallet {
     'name': name,
     'color': color,
     'accountIndex': accountIndex,
+    'watchOnly': watchOnly,
   };
 
   factory Wallet.fromJson(Map<String, dynamic> json) {
@@ -39,6 +45,7 @@ class Wallet {
       name: json['name'],
       color: json['color'],
       accountIndex: (json['accountIndex'] as num?)?.toInt() ?? 0,
+      watchOnly: json['watchOnly'] == true,
     );
   }
 }

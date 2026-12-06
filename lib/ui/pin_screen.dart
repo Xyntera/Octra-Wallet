@@ -49,17 +49,38 @@ class _PinScreenState extends State<PinScreen> {
   int _lockoutSeconds = 0;
   Timer? _lockoutTimer;
 
+  // Passcode (passphrase) mode: new passcodes follow the upstream
+  // rules and are typed, not tapped. Legacy 4-digit PINs keep the
+  // keypad; the user can switch modes on the lock screen.
+  bool _usePassphrase = false;
+  final TextEditingController _passController = TextEditingController();
+  final TextEditingController _passConfirmController =
+      TextEditingController();
+  bool _passObscure = true;
+
   @override
   void initState() {
     super.initState();
+    if (widget.isSettingPin) {
+      _usePassphrase = true;
+    }
     if (widget.isChecking) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _initUnlockExtras());
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final kind =
+            await context.read<WalletController>().pinKind();
+        if (mounted && kind == 'passphrase') {
+          setState(() => _usePassphrase = true);
+        }
+      });
     }
   }
 
   @override
   void dispose() {
     _lockoutTimer?.cancel();
+    _passController.dispose();
+    _passConfirmController.dispose();
     super.dispose();
   }
 
@@ -242,6 +263,9 @@ class _PinScreenState extends State<PinScreen> {
       : '${address.substring(0, 7)}…${address.substring(address.length - 5)}';
 
   String get _titleText {
+    if (_usePassphrase) {
+      return widget.isSettingPin ? 'Set a passcode' : 'Enter passcode';
+    }
     if (widget.isSettingPin) {
       return _awaitingConfirmation ? 'Confirm PIN' : 'Set PIN';
     }
@@ -249,6 +273,11 @@ class _PinScreenState extends State<PinScreen> {
   }
 
   String get _subtitleText {
+    if (_usePassphrase) {
+      return widget.isSettingPin
+          ? 'Create a passcode to unlock the vault and approve sensitive actions.'
+          : 'Enter your passcode to unlock the wallet.';
+    }
     if (widget.isSettingPin) {
       return _awaitingConfirmation
           ? 'Re-enter the same 4 digits to confirm.'
@@ -264,6 +293,8 @@ class _PinScreenState extends State<PinScreen> {
       _enteredPin = '';
       _firstPin = '';
       _awaitingConfirmation = false;
+      _passController.clear();
+      _passConfirmController.clear();
       _shakeKey = UniqueKey();
     });
   }
@@ -323,10 +354,16 @@ class _PinScreenState extends State<PinScreen> {
       return;
     }
 
+    await _submitCheck(_enteredPin);
+  }
+
+  Future<void> _submitCheck(String value) async {
+    if (_isBusy || value.isEmpty) return;
+    final label = _usePassphrase ? 'passcode' : 'PIN';
     setState(() => _isBusy = true);
     try {
       final wallet = context.read<WalletController>();
-      final ok = await wallet.checkPin(_enteredPin);
+      final ok = await wallet.checkPin(value);
       if (!mounted) return;
       if (ok) {
         HapticFeedback.mediumImpact();
@@ -340,18 +377,36 @@ class _PinScreenState extends State<PinScreen> {
       await _refreshLockout(wallet);
       if (!mounted) return;
       if (_lockoutSeconds > 0) {
-        _setError('Wrong PIN');
+        _setError('Wrong $label');
       } else if (attempts >= 3) {
         _setError(
-            'Wrong PIN — ${5 - attempts} attempt${5 - attempts == 1 ? '' : 's'} left before a short lockout');
+            'Wrong $label — ${5 - attempts} attempt${5 - attempts == 1 ? '' : 's'} left before a short lockout');
       } else {
-        _setError('Wrong PIN');
+        _setError('Wrong $label');
       }
     } finally {
       if (mounted) {
         setState(() => _isBusy = false);
       }
     }
+  }
+
+  /// Setting-mode passphrase submit: validate against the upstream
+  /// rules, require the confirmation to match, and return the
+  /// passcode to the caller exactly like the keypad flow does.
+  void _submitNewPasscode() {
+    final value = _passController.text;
+    final error = WalletController.passcodeError(value);
+    if (error != null) {
+      _setError(error);
+      return;
+    }
+    if (_passConfirmController.text != value) {
+      _setError('Passcodes do not match');
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    Navigator.pop(context, value);
   }
 
   @override
@@ -551,7 +606,153 @@ class _PinScreenState extends State<PinScreen> {
     );
   }
 
+  Widget _buildPassphraseCard() {
+    final value = _passController.text;
+    final longEnough = value.length >= 8;
+    final strongMix = value.length >= 15 ||
+        (value.contains(RegExp(r'[A-Za-z]')) &&
+            value.contains(RegExp(r'[0-9]')) &&
+            value.contains(RegExp(r'[^A-Za-z0-9]')));
+    Widget ruleRow(bool ok, String label) => Row(
+          children: [
+            Icon(
+              ok
+                  ? CupertinoIcons.check_mark_circled_solid
+                  : CupertinoIcons.circle,
+              size: 14,
+              color: ok
+                  ? CupertinoColors.systemGreen
+                  : CupertinoColors.systemGrey,
+            ),
+            const SizedBox(width: 8),
+            Text(label,
+                style: GoogleFonts.outfit(
+                    color: ok ? Colors.white70 : Colors.white38,
+                    fontSize: 12.5)),
+          ],
+        );
+    Widget field(TextEditingController controller, String placeholder,
+            {bool autofocus = false, VoidCallback? onSubmitted}) =>
+        CupertinoTextField(
+          controller: controller,
+          autofocus: autofocus,
+          obscureText: _passObscure,
+          enabled: !_isBusy && _lockoutSeconds == 0,
+          placeholder: placeholder,
+          placeholderStyle:
+              GoogleFonts.outfit(color: Colors.white30, fontSize: 15),
+          style: GoogleFonts.outfit(color: Colors.white, fontSize: 15),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+          ),
+          suffix: CupertinoButton(
+            padding: const EdgeInsets.only(right: 8),
+            minimumSize: Size.zero,
+            onPressed: () => setState(() => _passObscure = !_passObscure),
+            child: Icon(
+              _passObscure ? CupertinoIcons.eye : CupertinoIcons.eye_slash,
+              size: 18,
+              color: Colors.white38,
+            ),
+          ),
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => onSubmitted?.call(),
+        );
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(22, 24, 22, 22),
+      decoration: Brand.glassCard(color: Brand.surface),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          field(_passController,
+              widget.isSettingPin ? 'New passcode' : 'Passcode',
+              autofocus: true,
+              onSubmitted: widget.isSettingPin
+                  ? null
+                  : () => _submitCheck(_passController.text)),
+          if (widget.isSettingPin) ...[
+            const SizedBox(height: 12),
+            field(_passConfirmController, 'Confirm passcode',
+                onSubmitted: _submitNewPasscode),
+            const SizedBox(height: 14),
+            ruleRow(longEnough, 'At least 8 characters'),
+            const SizedBox(height: 6),
+            ruleRow(strongMix,
+                '15+ characters, or a letter + digit + symbol'),
+          ],
+          const SizedBox(height: 16),
+          AnimatedSwitcher(
+            duration: 220.ms,
+            child: _lockoutSeconds > 0
+                ? Text(_lockoutLabel,
+                    key: const ValueKey('lockout'),
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.outfit(
+                        color: CupertinoColors.systemRed,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600))
+                : _errorText == null
+                    ? const Text(' ',
+                        key: ValueKey('hint'), style: TextStyle(fontSize: 13))
+                    : Text(_errorText!,
+                        key: const ValueKey('error'),
+                        textAlign: TextAlign.center,
+                        style: GoogleFonts.outfit(
+                            color: CupertinoColors.systemRed,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600)),
+          ),
+          const SizedBox(height: 14),
+          CupertinoButton(
+            color: CupertinoColors.systemBlue,
+            borderRadius: BorderRadius.circular(14),
+            onPressed: _isBusy || _lockoutSeconds > 0
+                ? null
+                : (widget.isSettingPin
+                    ? _submitNewPasscode
+                    : () => _submitCheck(_passController.text)),
+            child: Text(
+              widget.isSettingPin ? 'Set passcode' : 'Unlock',
+              style: GoogleFonts.outfit(
+                  color: Colors.white,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (widget.isChecking) ...[
+            const SizedBox(height: 8),
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: () => setState(() {
+                _usePassphrase = false;
+                _errorText = null;
+              }),
+              child: Text('Use PIN keypad',
+                  style: GoogleFonts.outfit(
+                      color: CupertinoColors.systemGrey, fontSize: 13)),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Text(
+            widget.isChecking && _bioUsable
+                ? 'Enter your passcode or use the fingerprint icon.'
+                : 'Passcode lock is mandatory on this wallet.',
+            textAlign: TextAlign.center,
+            style: GoogleFonts.outfit(color: Colors.white38, fontSize: 12),
+          ),
+        ],
+      ),
+    )
+        .animate(key: _shakeKey)
+        .shake(duration: 420.ms, hz: 4, offset: const Offset(6, 0));
+  }
+
   Widget _buildPinCard() {
+    if (_usePassphrase) return _buildPassphraseCard();
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(22, 24, 22, 22),
@@ -637,6 +838,18 @@ class _PinScreenState extends State<PinScreen> {
               fontSize: 12,
             ),
           ),
+          if (widget.isChecking)
+            CupertinoButton(
+              padding: const EdgeInsets.only(top: 8),
+              minimumSize: Size.zero,
+              onPressed: () => setState(() {
+                _usePassphrase = true;
+                _errorText = null;
+              }),
+              child: Text('Use a passcode instead',
+                  style: GoogleFonts.outfit(
+                      color: CupertinoColors.systemGrey, fontSize: 13)),
+            ),
         ],
       ),
     );

@@ -28,6 +28,7 @@ import 'portfolio.dart';
 import 'exchange.dart';
 import 'circles.dart';
 import 'scanner.dart';
+import 'backup.dart';
 import 'brand.dart';
 
 const int _octMicro = 1000000;
@@ -664,6 +665,37 @@ class _DashboardTabState extends State<DashboardTab> {
                     const SizedBox(height: 20),
                     _buildBackupReminderCard(context, walletCtrl),
                   ],
+                  if (walletCtrl.currentWallet?.watchOnly ?? false) ...[
+                    const SizedBox(height: 20),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0A84FF)
+                            .withValues(alpha: 0.12),
+                        borderRadius:
+                            BorderRadius.circular(Brand.radiusCard),
+                        border: Border.all(
+                            color: const Color(0xFF0A84FF)
+                                .withValues(alpha: 0.35)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(CupertinoIcons.eye,
+                              color: Color(0xFF64D2FF), size: 20),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Watch-only wallet — viewing this address. '
+                              'Sending and private features are disabled.',
+                              style: GoogleFonts.outfit(
+                                  color: Colors.white70, fontSize: 13.5),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 32),
                   RepaintBoundary(
                     child: Wrap(
@@ -1029,9 +1061,35 @@ class _DashboardTabState extends State<DashboardTab> {
     return _ActionButton(icon: icon, label: label, onTap: onTap);
   }
 
+  /// True (with an explanatory dialog shown) when the active
+  /// wallet is watch-only and the user reached a signing flow.
+  bool _guardWatchOnly(BuildContext context) {
+    final w = context.read<WalletController>().currentWallet;
+    if (w == null || !w.watchOnly) return false;
+    showCupertinoDialog(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Watch-only wallet'),
+        content: const Text(
+            'This wallet holds no keys on this device — you can '
+            'view balances and history, but sending and private '
+            'features need the imported wallet.'),
+        actions: [
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            child: const Text('OK'),
+            onPressed: () => Navigator.pop(ctx),
+          ),
+        ],
+      ),
+    );
+    return true;
+  }
+
   void _showSideMenu(BuildContext context) {
     final rootContext = context;
     final walletCtrl = context.read<WalletController>();
+    final isWatch = walletCtrl.currentWallet?.watchOnly ?? false;
     showGeneralDialog(
       context: context,
       barrierDismissible: true,
@@ -1163,10 +1221,19 @@ class _DashboardTabState extends State<DashboardTab> {
                         Navigator.pop(dialogContext);
                         _showWalletsSheet(rootContext);
                       }),
-                      _buildMenuItem(dialogContext, 'Export Wallet',
-                          CupertinoIcons.doc_text, () {
+                      if (!isWatch)
+                        _buildMenuItem(dialogContext, 'Export Wallet',
+                            CupertinoIcons.doc_text, () {
+                          Navigator.pop(dialogContext);
+                          _showExportWalletSheet(rootContext);
+                        }),
+                      _buildMenuItem(dialogContext, 'Encrypted Backup',
+                          CupertinoIcons.doc_on_doc, () {
                         Navigator.pop(dialogContext);
-                        _showExportWalletSheet(rootContext);
+                        Navigator.of(rootContext, rootNavigator: true).push(
+                          CupertinoPageRoute(
+                              builder: (_) => const BackupPage()),
+                        );
                       }),
                       _buildMenuItem(dialogContext, 'Public Send',
                           CupertinoIcons.arrow_up_right, () {
@@ -1184,12 +1251,13 @@ class _DashboardTabState extends State<DashboardTab> {
                         Navigator.pop(dialogContext);
                         _showTokensSheet(rootContext);
                       }),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(4, 14, 4, 2),
-                        child: Row(
-                          children: [
-                            Text(
-                              'PRIVACY · PVAC',
+                      if (!isWatch)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 14, 4, 2),
+                          child: Row(
+                            children: [
+                              Text(
+                                'PRIVACY · PVAC',
                               style: GoogleFonts.outfit(
                                 color: Colors.white38,
                                 fontSize: 11,
@@ -1225,21 +1293,24 @@ class _DashboardTabState extends State<DashboardTab> {
                           ],
                         ),
                       ),
-                      _buildMenuItem(dialogContext, 'Register PVAC Key',
-                          CupertinoIcons.lock_shield, () async {
-                        Navigator.pop(dialogContext);
-                        await _registerPvacKey(rootContext);
-                      }),
-                      _buildMenuItem(dialogContext, 'Private Send',
-                          CupertinoIcons.paperplane, () {
-                        Navigator.pop(dialogContext);
-                        _showPrivateSendSheet(rootContext);
-                      }),
-                      _buildMenuItem(dialogContext, 'Scan Claims',
-                          CupertinoIcons.tray_arrow_down, () {
-                        Navigator.pop(dialogContext);
-                        _showStealthClaimsSheet(rootContext);
-                      }),
+                      if (!isWatch)
+                        _buildMenuItem(dialogContext, 'Register PVAC Key',
+                            CupertinoIcons.lock_shield, () async {
+                          Navigator.pop(dialogContext);
+                          await _registerPvacKey(rootContext);
+                        }),
+                      if (!isWatch)
+                        _buildMenuItem(dialogContext, 'Private Send',
+                            CupertinoIcons.paperplane, () {
+                          Navigator.pop(dialogContext);
+                          _showPrivateSendSheet(rootContext);
+                        }),
+                      if (!isWatch)
+                        _buildMenuItem(dialogContext, 'Scan Claims',
+                            CupertinoIcons.tray_arrow_down, () {
+                          Navigator.pop(dialogContext);
+                          _showStealthClaimsSheet(rootContext);
+                        }),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(4, 14, 4, 2),
                         child: Align(
@@ -1497,9 +1568,10 @@ class _DashboardTabState extends State<DashboardTab> {
               const SizedBox(height: 16),
               Expanded(
                 child: ListView.builder(
-                  itemCount: walletCtrl.wallets.length + (canDerive ? 2 : 1),
+                  itemCount:
+                      walletCtrl.wallets.length + 2 + (canDerive ? 1 : 0),
                   itemBuilder: (ctx, idx) {
-                    if (idx == walletCtrl.wallets.length + 1) {
+                    if (idx == walletCtrl.wallets.length + 2) {
                       return CupertinoButton(
                         onPressed: () async {
                           Navigator.pop(context);
@@ -1510,6 +1582,21 @@ class _DashboardTabState extends State<DashboardTab> {
                             Icon(CupertinoIcons.person_add),
                             SizedBox(width: 8),
                             Text('Add Derived Account (HD)'),
+                          ],
+                        ),
+                      );
+                    }
+                    if (idx == walletCtrl.wallets.length + 1) {
+                      return CupertinoButton(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          _showWatchAddressDialog(rootContext);
+                        },
+                        child: const Row(
+                          children: [
+                            Icon(CupertinoIcons.eye),
+                            SizedBox(width: 8),
+                            Text('Watch an Address'),
                           ],
                         ),
                       );
@@ -1568,13 +1655,40 @@ class _DashboardTabState extends State<DashboardTab> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  w.name,
-                                  style: GoogleFonts.outfit(
-                                    color: Colors.white,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w500,
-                                  ),
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        w.name,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: GoogleFonts.outfit(
+                                          color: Colors.white,
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                    if (w.watchOnly) ...[
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF0A84FF)
+                                              .withValues(alpha: 0.20),
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text('WATCH',
+                                            style: GoogleFonts.outfit(
+                                                color:
+                                                    const Color(0xFF64D2FF),
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w700,
+                                                letterSpacing: 0.8)),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                                 Text(
                                   '${w.address.substring(0, 10)}...',
@@ -1597,6 +1711,62 @@ class _DashboardTabState extends State<DashboardTab> {
     );
   }
 
+  void _showWatchAddressDialog(BuildContext context) {
+    final controller = TextEditingController();
+    var error = '';
+    showCupertinoDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => CupertinoAlertDialog(
+          title: const Text('Watch an address'),
+          content: Column(
+            children: [
+              const SizedBox(height: 8),
+              const Text(
+                  'View any Octra address — balances and history, '
+                  'no keys on this device.'),
+              const SizedBox(height: 12),
+              CupertinoTextField(
+                controller: controller,
+                placeholder: 'oct… address',
+                autofocus: true,
+                padding: const EdgeInsets.all(10),
+              ),
+              if (error.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(error,
+                    style: const TextStyle(
+                        color: CupertinoColors.systemRed, fontSize: 13)),
+              ],
+            ],
+          ),
+          actions: [
+            CupertinoDialogAction(
+              child: const Text('Cancel'),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              child: const Text('Watch'),
+              onPressed: () async {
+                final ok = await context
+                    .read<WalletController>()
+                    .addWatchWallet(controller.text);
+                if (!ctx.mounted) return;
+                if (ok) {
+                  Navigator.pop(ctx);
+                } else {
+                  setState(
+                      () => error = 'That does not look like an Octra address');
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showReceiveSheet(BuildContext context, String address) {
     final walletName = context.read<WalletController>().currentWallet?.name;
     showCupertinoModalPopup(
@@ -1606,6 +1776,7 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   void _showPublicSendSheet(BuildContext context) {
+    if (_guardWatchOnly(context)) return;
     final parentContext = context;
     final addressController = TextEditingController();
     final amountController = TextEditingController();
@@ -1746,6 +1917,7 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   void _showPrivacyAmountSheet(BuildContext context, {required bool encrypt}) {
+    if (_guardWatchOnly(context)) return;
     final parentContext = context;
     final controller = TextEditingController();
     var isSubmitting = false;
@@ -1874,6 +2046,7 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   void _showPrivateSendSheet(BuildContext context) {
+    if (_guardWatchOnly(context)) return;
     final parentContext = context;
     final addressController = TextEditingController();
     final amountController = TextEditingController();
@@ -2000,6 +2173,7 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   void _showStealthClaimsSheet(BuildContext context) {
+    if (_guardWatchOnly(context)) return;
     showCupertinoModalPopup(
       context: context,
       builder: (context) => const _StealthClaimsSheet(),
@@ -2014,6 +2188,7 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   void _showBulkSendSheet(BuildContext context) {
+    if (_guardWatchOnly(context)) return;
     final parentContext = context;
     final rows = List.generate(
       5,

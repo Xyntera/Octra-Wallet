@@ -258,6 +258,45 @@ walk + node methods probed live (above). On-device UI testing is not
 possible in this environment — the flows are verified by code audit
 against the live node behavior.
 
+## 10. Circles viewer — read-only (2026-12-06, v1.4.0)
+
+Abdurahman approved the tidy-up (five merged branches deleted;
+release notes for v1.3.2–v1.3.4 committed to main) and delegated
+the v1.4 direction ("do all, u choose"). Chosen: the roadmap's
+headline milestone — **Circles viewer, read-only first**, the first
+mobile Circles view. (Quick wins and the PIN passphrase upgrade
+remain queued behind it.)
+
+**Scope, from the upstream source.** webcli's Circles page is a
+full IDE (deploy/compute/FHE asset flows) behind its local server;
+the node-side reads split into unauthenticated and signed
+(`...Auth`) variants. Verified live on devnet before building:
+`circle_info` and `octra_circleProgramInfo` answer unauthenticated
+(a bogus id returns code 112 "circle not found" — the methods
+exist), while `octra_circleObjectList` requires an authenticated
+member read. There is no circle discovery RPC in upstream — users
+bring an id or an `oct://` URI, exactly as in webcli.
+
+**Built.** Menu → EXPLORE → Circles (new `lib/ui/circles.dart`):
+paste/scan an id or `oct://` URI; identity card rendering the
+webcli field set (circle_id, owner, runtime, privacy_class,
+browser/resource modes, version, code/stable/assets roots —
+ids and hashes tap-to-copy); program card (scalar fields plus
+entry counts); objects card that shows refs when a network serves
+them and otherwise states plainly that object browsing needs an
+authenticated member read (a later update, when the signed reads
+are wired). Per-network recent circles (last 8, removable) persist
+locally. Controller reads in wallet.dart (`fetchCircleInfo`,
+`fetchCircleProgramInfo`, `fetchCircleObjectRefs`, recents
+storage); errors map to honest states (not found / not supported
+on this network / node message). Brand UI throughout.
+
+Verified: flutter analyze clean; the three RPC methods probed live
+against the devnet node in the app's exact request shape. A real
+circle id was not available in this environment, so the found-case
+renders from the documented webcli field schema; the not-found and
+auth-required paths are live-verified.
+
 ## 9. 2026 UI refresh — same brand, modern system (2026-12-06, v1.3.4)
 
 Abdurahman directed a full-UI modernization in the same branding.

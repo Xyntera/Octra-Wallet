@@ -1251,6 +1251,97 @@ class WalletController extends ChangeNotifier {
     return fallback;
   }
 
+  // --- Circles (read-only viewer, v1.4) ---
+
+  /// Public metadata for a circle (the unauthenticated `circle_info`
+  /// read the official web client uses). Throws a StateError carrying
+  /// the node's message ("circle not found", "method not found", ...)
+  /// for the UI to present.
+  Future<Map<String, dynamic>> fetchCircleInfo(String circleId) async {
+    final res = await rpc.rpcCall('circle_info', [circleId]);
+    final err = rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    throw StateError('Unexpected response from the node');
+  }
+
+  /// Program info for a circle; null when the node does not serve it.
+  Future<Map<String, dynamic>?> fetchCircleProgramInfo(
+      String circleId) async {
+    try {
+      final res = await rpc.rpcCall('octra_circleProgramInfo', [circleId]);
+      if (rpc.rpcError(res) != null) return null;
+      final result = rpc.rpcResult(res);
+      return result is Map ? Map<String, dynamic>.from(result) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Object refs of a circle. Object reads currently require an
+  /// authenticated member read on the node, so this usually returns
+  /// the node's error in [error]; when a network serves the list
+  /// unauthenticated, [refs] carries the object references.
+  Future<(List<String> refs, String? error)> fetchCircleObjectRefs(
+      String circleId) async {
+    final res = await rpc.rpcCall('octra_circleObjectList', [circleId]);
+    final err = rpc.rpcError(res);
+    if (err != null) return (<String>[], err);
+    final result = rpc.rpcResult(res);
+    final refs = <String>[];
+    void collect(dynamic node) {
+      if (node is List) {
+        for (final entry in node) {
+          collect(entry);
+        }
+      } else if (node is Map) {
+        final ref = node['ref'] ?? node['object_ref'] ?? node['id'];
+        if (ref != null) {
+          refs.add(ref.toString());
+        } else {
+          for (final v in node.values) {
+            collect(v);
+          }
+        }
+      } else if (node is String && node.isNotEmpty) {
+        refs.add(node);
+      }
+    }
+
+    collect(result);
+    return (refs, null);
+  }
+
+  String get _recentCirclesKey => 'recent_circles_$networkProfileSync';
+
+  Future<List<String>> loadRecentCircles() async {
+    try {
+      final raw = await _storage.read(key: _recentCirclesKey);
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded.map((e) => e.toString()).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<void> rememberRecentCircle(String circleId) async {
+    final current = await loadRecentCircles();
+    final next = <String>[
+      circleId,
+      ...current.where((id) => id != circleId),
+    ].take(8).toList();
+    await _storage.write(key: _recentCirclesKey, value: jsonEncode(next));
+  }
+
+  Future<void> removeRecentCircle(String circleId) async {
+    final current = await loadRecentCircles();
+    final next = current.where((id) => id != circleId).toList();
+    await _storage.write(key: _recentCirclesKey, value: jsonEncode(next));
+  }
+
   Future<String> recommendedFeeRaw(String operationType) async {
     final fee = await recommendedFee(operationType);
     return (fee['recommended'] ?? fee['minimum'] ?? '1000').toString();

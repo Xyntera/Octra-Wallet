@@ -568,6 +568,7 @@ class _DashboardTabState extends State<DashboardTab> {
                       end: Alignment.bottomRight,
                     ),
                     icon: CupertinoIcons.lock_shield,
+                    footer: _pvacCardFooter(context, walletCtrl),
                   )
                       .animate(key: ValueKey('priv-${wallet.address}'))
                       .scale(delay: 140.ms),
@@ -675,6 +676,7 @@ class _DashboardTabState extends State<DashboardTab> {
     required double balance,
     required Gradient gradient,
     required IconData icon,
+    Widget? footer,
   }) {
     return Container(
       width: double.infinity,
@@ -726,9 +728,81 @@ class _DashboardTabState extends State<DashboardTab> {
               ),
             ),
           ),
+          if (footer != null) ...[
+            const SizedBox(height: 14),
+            footer,
+          ],
         ],
       ),
     );
+  }
+
+  /// State footer for the Private Balance card: PVAC is a system with
+  /// states, so the card says which one the wallet is in — and offers
+  /// the one-tap setup exactly where the user sees the problem.
+  Widget _pvacCardFooter(BuildContext context, WalletController walletCtrl) {
+    if (!walletCtrl.nativeCore.isAvailable) return const SizedBox.shrink();
+    final state =
+        walletCtrl.pvacKeyStateIsCurrent ? walletCtrl.pvacKeyState : 'unknown';
+    Widget dot(Color color) => Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        );
+    Text label(String text) => Text(
+          text,
+          style: GoogleFonts.outfit(color: Colors.white70, fontSize: 13),
+        );
+    switch (state) {
+      case 'ready':
+        return Row(children: [
+          dot(const Color(0xFF30D158)),
+          const SizedBox(width: 8),
+          label('Encryption key active · ${walletCtrl.activeNetworkLabelSync}'),
+        ]);
+      case 'setup':
+        return Row(children: [
+          dot(const Color(0xFFFF9F0A)),
+          const SizedBox(width: 8),
+          Expanded(child: label('Encryption key not set up on this network')),
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            color: Colors.white.withValues(alpha: 0.22),
+            borderRadius: BorderRadius.circular(999),
+            minimumSize: const Size(0, 0),
+            onPressed: () => _registerPvacKey(context),
+            child: Text(
+              'Set up',
+              style: GoogleFonts.outfit(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ]);
+      case 'conflict':
+        return Row(children: [
+          dot(const Color(0xFFFF453A)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: label(
+                'Key conflict — a different seed registered this address'),
+          ),
+        ]);
+      case 'checking':
+        return Row(children: [
+          const CupertinoActivityIndicator(radius: 7),
+          const SizedBox(width: 8),
+          label('Checking encryption key…'),
+        ]);
+      default:
+        return Row(children: [
+          dot(Colors.white38),
+          const SizedBox(width: 8),
+          label('Encryption key status unknown'),
+        ]);
+    }
   }
 
   Widget _buildActionButton(
@@ -895,6 +969,47 @@ class _DashboardTabState extends State<DashboardTab> {
                         Navigator.pop(dialogContext);
                         _showTokensSheet(rootContext);
                       }),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 14, 4, 2),
+                        child: Row(
+                          children: [
+                            Text(
+                              'PRIVACY · PVAC',
+                              style: GoogleFonts.outfit(
+                                color: Colors.white38,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                            const Spacer(),
+                            Text(
+                              !walletCtrl.nativeCore.isAvailable
+                                  ? 'Core unavailable'
+                                  : switch (walletCtrl.pvacKeyStateIsCurrent
+                                      ? walletCtrl.pvacKeyState
+                                      : 'unknown') {
+                                      'ready' => 'Key active',
+                                      'setup' => 'Setup needed',
+                                      'conflict' => 'Key conflict',
+                                      'checking' => 'Checking…',
+                                      _ => 'Status unknown',
+                                    },
+                              style: GoogleFonts.outfit(
+                                color: walletCtrl.pvacKeyStateIsCurrent &&
+                                        walletCtrl.pvacKeyState == 'ready'
+                                    ? const Color(0xFF30D158)
+                                    : walletCtrl.pvacKeyStateIsCurrent &&
+                                            walletCtrl.pvacKeyState == 'setup'
+                                        ? const Color(0xFFFF9F0A)
+                                        : Colors.white38,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                       _buildMenuItem(dialogContext, 'Register PVAC Key',
                           CupertinoIcons.lock_shield, () async {
                         Navigator.pop(dialogContext);

@@ -240,6 +240,52 @@ class WalletController extends ChangeNotifier {
   String? pvacStatusHint;
   int _pvacBusyCount = 0;
 
+  /// PVAC key state for the current wallet + network, surfaced on the
+  /// Home private-balance card and the menu: 'unknown' | 'checking' |
+  /// 'ready' | 'setup' (not registered yet) | 'conflict' (a different
+  /// seed's key is on-chain). Set by [ensurePvacRegistered] at every
+  /// outcome; scoped so a wallet or network switch never shows a
+  /// stale state.
+  String pvacKeyState = 'unknown';
+  String _pvacKeyStateScope = '';
+
+  String get _pvacScope =>
+      '${currentWallet?.address ?? ''}_$networkProfileSync';
+
+  bool get pvacKeyStateIsCurrent =>
+      currentWallet != null && _pvacKeyStateScope == _pvacScope;
+
+  void _setPvacKeyState(String state) {
+    _pvacKeyStateScope = _pvacScope;
+    if (pvacKeyState == state) return;
+    pvacKeyState = state;
+    notifyListeners();
+  }
+
+  Future<bool>? _pvacProbeFuture;
+
+  /// Lightweight, no-write probe of the PVAC key state for the UI.
+  /// Safe to call on every refresh: it no-ops when the state for the
+  /// current wallet + network is already known, and the 5-minute
+  /// registration cache makes repeat probes cheap.
+  void probePvacKeyState() {
+    final wallet = currentWallet;
+    if (wallet == null || !nativeCore.isAvailable) return;
+    if (pvacKeyStateIsCurrent && pvacKeyState != 'unknown') return;
+    if (_pvacProbeFuture != null) return;
+    _setPvacKeyState('checking');
+    final future = ensurePvacRegisteredShared(
+      wallet: wallet,
+      checkOnly: true,
+      showProgress: false,
+    );
+    _pvacProbeFuture = future;
+    future.whenComplete(() {
+      if (identical(_pvacProbeFuture, future)) _pvacProbeFuture = null;
+      if (pvacKeyState == 'checking') _setPvacKeyState('unknown');
+    });
+  }
+
   // Portfolio / price data
   double octPrice = 0.0;
   double priceChange24h = 0.0;
@@ -985,6 +1031,10 @@ class WalletController extends ChangeNotifier {
     } finally {
       isLoading = false;
       notifyListeners();
+      // Keep the PVAC key state fresh for the Home card / menu. The
+      // probe self-gates (known state for this wallet + network, or a
+      // probe already in flight), so calling it here is cheap.
+      probePvacKeyState();
     }
   }
 
@@ -2396,7 +2446,10 @@ class WalletController extends ChangeNotifier {
     if (wallet == null || !nativeCore.isAvailable) return false;
 
     // Fast path: skip key derivation + RPC check if recently confirmed.
-    if (_isPvacCached(wallet.address)) return true;
+    if (_isPvacCached(wallet.address)) {
+      _setPvacKeyState('ready');
+      return true;
+    }
 
     final activeWallet = wallet;
 
@@ -2415,6 +2468,7 @@ class WalletController extends ChangeNotifier {
     if (localPvacPubkey == null || localPvacPubkey.isEmpty) {
       lastPvacRegistrationError =
           'The PVAC key could not be generated on this device';
+      _setPvacKeyState('setup');
       return false;
     }
 
@@ -2423,6 +2477,7 @@ class WalletController extends ChangeNotifier {
     if (remotePvacPubkey == localPvacPubkey) {
       _pvacRegistrationCache[wallet.address] = DateTime.now();
       lastPvacRegistrationError = null;
+      _setPvacKeyState('ready');
       return true;
     }
     if (remotePvacPubkey != null &&
@@ -2433,6 +2488,7 @@ class WalletController extends ChangeNotifier {
           'This address already has a PVAC key registered from a different '
           'seed. Private features only work with the wallet that registered '
           'the original key.';
+      _setPvacKeyState('conflict');
       return false;
     }
 
@@ -2443,7 +2499,9 @@ class WalletController extends ChangeNotifier {
       // "Register PVAC Key" runs it with its own progress.
       lastPvacRegistrationError =
           'Your encryption key is not set up on this network yet. '
-          'Open the menu and tap "Register PVAC Key" once, then try again.';
+          'Tap "Set up" on the Private Balance card (or "Register PVAC Key" '
+          'in the menu) once, then try again.';
+      _setPvacKeyState('setup');
       return false;
     }
 
@@ -2466,6 +2524,7 @@ class WalletController extends ChangeNotifier {
     if (rpc.rpcError(res) == null) {
       _pvacRegistrationCache[wallet.address] = DateTime.now();
       lastPvacRegistrationError = null;
+      _setPvacKeyState('ready');
       return true;
     }
     final error = rpc.rpcError(res) ?? res.text;
@@ -2473,8 +2532,10 @@ class WalletController extends ChangeNotifier {
     if (alreadyRegistered) {
       _pvacRegistrationCache[wallet.address] = DateTime.now();
       lastPvacRegistrationError = null;
+      _setPvacKeyState('ready');
     } else {
       lastPvacRegistrationError = 'The network rejected the PVAC key: $error';
+      _setPvacKeyState('setup');
     }
     return alreadyRegistered;
   }

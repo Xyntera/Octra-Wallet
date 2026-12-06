@@ -59,6 +59,55 @@ class WalletController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Hide-balances privacy toggle (v1.4.1): when on, balance amounts
+  /// across Home, Portfolio and the token lists render as bullets so
+  /// the wallet can be opened on shared screens. Display-only.
+  bool _hideBalancesCache = false;
+  bool get hideBalancesSync => _hideBalancesCache;
+
+  Future<void> setHideBalances(bool hide) async {
+    _hideBalancesCache = hide;
+    await _storage.write(key: 'hide_balances', value: '$hide');
+    notifyListeners();
+  }
+
+  /// Addresses whose recovery backup the user has confirmed saving
+  /// (v1.4.1 backup reminder). Confirming one wallet also confirms
+  /// every other wallet sharing its seed phrase (derived accounts),
+  /// and a derived account added later inherits a confirmed seed.
+  final Set<String> _backupConfirmedAddresses = {};
+
+  bool backupConfirmedSync(String address) =>
+      _backupConfirmedAddresses.contains(address);
+
+  /// True when the active wallet holds a secret the user could lose
+  /// (any non-watch wallet) and its backup was never confirmed.
+  bool get activeWalletNeedsBackupSync {
+    final w = currentWallet;
+    if (w == null || w.privateKeyBase64.isEmpty) return false;
+    return !_backupConfirmedAddresses.contains(w.address);
+  }
+
+  Future<void> _persistBackupConfirmed() async {
+    await _storage.write(
+      key: 'backup_confirmed_addresses',
+      value: jsonEncode(_backupConfirmedAddresses.toList()),
+    );
+  }
+
+  Future<void> markBackupConfirmed(String address) async {
+    final target = wallets.where((w) => w.address == address).firstOrNull;
+    _backupConfirmedAddresses.add(address);
+    final mnemonic = target?.mnemonic;
+    if (mnemonic != null) {
+      for (final w in wallets) {
+        if (w.mnemonic == mnemonic) _backupConfirmedAddresses.add(w.address);
+      }
+    }
+    await _persistBackupConfirmed();
+    notifyListeners();
+  }
+
   /// Factory reset: erases every locally stored secret and setting and
   /// returns the controller to a fresh-install state. Backs the lock
   /// screen's "restore with seed phrase" recovery path.
@@ -77,6 +126,8 @@ class WalletController extends ChangeNotifier {
     _biometricEnabledCache = false;
     _lastWalletAddressCache = null;
     _autoLockSecondsCache = 60;
+    _hideBalancesCache = false;
+    _backupConfirmedAddresses.clear();
     _networkProfileCache = 'mainnet';
     _mainnetRpcBaseUrlCache = _mainnetRpcUrl;
     _mainnetExplorerBaseUrlCache = _mainnetExplorerUrl;
@@ -330,6 +381,20 @@ class WalletController extends ChangeNotifier {
     _lastWalletAddressCache = await _storage.read(key: 'last_selected_wallet');
     _autoLockSecondsCache =
         int.tryParse(await _storage.read(key: 'auto_lock_seconds') ?? '') ?? 60;
+    _hideBalancesCache =
+        (await _storage.read(key: 'hide_balances')) == 'true';
+    final backupRaw = await _storage.read(key: 'backup_confirmed_addresses');
+    if (backupRaw != null) {
+      try {
+        final decoded = jsonDecode(backupRaw);
+        if (decoded is List) {
+          _backupConfirmedAddresses
+              .addAll(decoded.whereType<String>());
+        }
+      } catch (_) {
+        // Corrupt preference blob: treat as nothing confirmed.
+      }
+    }
     _networkProfileCache =
         (await networkFuture) == 'devnet' ? 'devnet' : 'mainnet';
     final rawStoredMainnetRpc = (await mainnetRpcFuture)?.trim();
@@ -879,6 +944,16 @@ class WalletController extends ChangeNotifier {
       currentWallet = newWallet;
       _clearWalletScopedState();
       await _saveWallets();
+      // A new account derived from an already-confirmed seed needs
+      // no fresh backup reminder — the seed is the backup.
+      if (mnemonic != null &&
+          wallets.any((w) =>
+              w.address != address &&
+              w.mnemonic == mnemonic &&
+              _backupConfirmedAddresses.contains(w.address))) {
+        _backupConfirmedAddresses.add(address);
+        await _persistBackupConfirmed();
+      }
     }
     notifyListeners();
     await refresh();

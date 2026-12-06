@@ -390,3 +390,34 @@ CI verifies Android/iOS/desktop builds.
   cross-core cipher round-trips both directions.
 - CI has NOT run: per Abdurahman's rule, Actions run once, on the final
   batched commit, when he says "commit".
+
+## 10. v1.4.1 — quick wins: hide-balances + backup reminder (2026-12-06)
+
+The two roadmap quick wins queued behind Circles, shipped together.
+
+**Hide-balances toggle.** A persisted controller preference
+(`hide_balances`, default off) with three control points: the eye
+button on the Home Public Balance card header, and a switch in
+Settings → Security. When on, amounts render as `••••••` on: both
+Home balance cards (public + private), the Portfolio total card
+(USD + OCT; the OCT/USD market price line stays visible — it is not
+a balance), the Portfolio per-wallet breakdown, and token balances
+everywhere `_formatTokenBalance` is used (token manager + pickers).
+Transaction history amounts are records, not balances, and stay
+visible. Display-only; no amount math changes.
+
+**Backup reminder.** The standard mobile-wallet safety net: until a
+wallet's recovery backup is confirmed, an amber reminder card sits
+on Home under the balance cards ("Back up now" opens the existing
+PIN-gated Export sheet; "I've saved it" records the confirmation
+behind an explicit warning dialog). Confirmation is tracked per
+address (`backup_confirmed_addresses`) with seed semantics:
+confirming one wallet confirms every wallet sharing its seed phrase
+(derived accounts), a derived account added later inherits a
+confirmed seed, imports are confirmed by construction (the user
+supplied the secret), and the first-run backup screen's "I have
+saved it" records the confirmation it always implied. Wallets that
+predate v1.4.1 start unconfirmed — that is the point of the safety
+net — and watch-only wallets (no secret) never show the reminder.
+
+Verified: `flutter analyze` clean. No native changes.

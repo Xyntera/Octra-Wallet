@@ -619,6 +619,7 @@ class _DashboardTabState extends State<DashboardTab> {
                     balance: walletCtrl.publicBalance,
                     gradient: Brand.publicGradient,
                     icon: CupertinoIcons.globe,
+                    showEyeToggle: true,
                   )
                       .animate(key: ValueKey('pub-${wallet.address}'))
                       .scale(delay: 100.ms),
@@ -659,6 +660,10 @@ class _DashboardTabState extends State<DashboardTab> {
                       ),
                     ],
                   ),
+                  if (walletCtrl.activeWalletNeedsBackupSync) ...[
+                    const SizedBox(height: 20),
+                    _buildBackupReminderCard(context, walletCtrl),
+                  ],
                   const SizedBox(height: 32),
                   RepaintBoundary(
                     child: Wrap(
@@ -737,7 +742,11 @@ class _DashboardTabState extends State<DashboardTab> {
     required Gradient gradient,
     required IconData icon,
     Widget? footer,
+    bool showEyeToggle = false,
   }) {
+    // The Home tab's build watches the controller, so this card
+    // rebuilds on toggle without needing its own subscription.
+    final walletCtrl = Provider.of<WalletController>(context, listen: false);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(24),
@@ -774,26 +783,170 @@ class _DashboardTabState extends State<DashboardTab> {
                 style: Brand.eyebrow(
                     color: Colors.white.withValues(alpha: 0.75)),
               ),
+              if (showEyeToggle) ...[
+                const Spacer(),
+                CupertinoButton(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(34, 34),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    walletCtrl.setHideBalances(!walletCtrl.hideBalancesSync);
+                  },
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      walletCtrl.hideBalancesSync
+                          ? CupertinoIcons.eye_slash
+                          : CupertinoIcons.eye,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 18),
-          TweenAnimationBuilder<double>(
-            key: ValueKey('balance-$title'),
-            // No begin: TweenAnimationBuilder then animates from the
-            // previously shown value instead of restarting at 0 on every
-            // refresh (the Portfolio total card already works this way).
-            tween: Tween(end: balance),
-            duration: const Duration(milliseconds: 600),
-            curve: Curves.easeOutCubic,
-            builder: (context, value, _) => Text(
-              '${_formatOct(value)} OCT',
-              style: Brand.display(),
+          if (walletCtrl.hideBalancesSync)
+            Text('••••••', style: Brand.display())
+          else
+            TweenAnimationBuilder<double>(
+              key: ValueKey('balance-$title'),
+              // No begin: TweenAnimationBuilder then animates from the
+              // previously shown value instead of restarting at 0 on every
+              // refresh (the Portfolio total card already works this way).
+              tween: Tween(end: balance),
+              duration: const Duration(milliseconds: 600),
+              curve: Curves.easeOutCubic,
+              builder: (context, value, _) => Text(
+                '${_formatOct(value)} OCT',
+                style: Brand.display(),
+              ),
             ),
-          ),
           if (footer != null) ...[
             const SizedBox(height: 14),
             footer,
           ],
+        ],
+      ),
+    );
+  }
+
+  /// Backup reminder (v1.4.1): shown until the active wallet's
+  /// recovery backup is confirmed saved. "Back up now" opens the
+  /// existing PIN-gated Export sheet; "I've saved it" records the
+  /// confirmation after an explicit warning dialog.
+  Widget _buildBackupReminderCard(
+      BuildContext context, WalletController walletCtrl) {
+    final wallet = walletCtrl.currentWallet!;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFF9F0A).withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(Brand.radiusCard),
+        border: Border.all(
+            color: const Color(0xFFFF9F0A).withValues(alpha: 0.38),
+            width: 0.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFF9F0A).withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: const Icon(CupertinoIcons.exclamationmark_shield_fill,
+                    color: Color(0xFFFF9F0A), size: 18),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                'BACK UP YOUR WALLET',
+                style: Brand.eyebrow(color: const Color(0xFFFF9F0A)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'You have not confirmed saving this wallet\'s recovery '
+            'phrase. Without it, a lost or broken phone means your '
+            'funds are gone — nobody can recover them for you.',
+            style: GoogleFonts.outfit(color: Colors.white70, fontSize: 14),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              CupertinoButton(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                color: const Color(0xFFFF9F0A),
+                borderRadius: BorderRadius.circular(999),
+                minimumSize: const Size(0, 0),
+                onPressed: () => _showExportWalletSheet(context),
+                child: Text(
+                  'Back up now',
+                  style: GoogleFonts.outfit(
+                    color: Colors.black,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              CupertinoButton(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                color: Colors.white.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(999),
+                minimumSize: const Size(0, 0),
+                onPressed: () async {
+                  final confirmed = await showCupertinoDialog<bool>(
+                    context: context,
+                    builder: (ctx) => CupertinoAlertDialog(
+                      title: const Text('Backup saved?'),
+                      content: const Text(
+                          'Only confirm if you have written down or '
+                          'securely stored this wallet\'s recovery phrase '
+                          'or private key. This reminder will not show '
+                          'again for this wallet.'),
+                      actions: [
+                        CupertinoDialogAction(
+                          child: const Text('Not yet'),
+                          onPressed: () => Navigator.pop(ctx, false),
+                        ),
+                        CupertinoDialogAction(
+                          isDefaultAction: true,
+                          child: const Text('I have saved it'),
+                          onPressed: () => Navigator.pop(ctx, true),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed == true) {
+                    await walletCtrl.markBackupConfirmed(wallet.address);
+                  }
+                },
+                child: Text(
+                  "I've saved it",
+                  style: GoogleFonts.outfit(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -2861,6 +3014,9 @@ class _TokensSheetState extends State<_TokensSheet> {
   }
 
   String _formatTokenBalance(Map<String, dynamic> token) {
+    if (context.read<WalletController>().hideBalancesSync) {
+      return '•••••• ${token['symbol']}';
+    }
     final raw = token['balance']?.toString() ?? '0';
     final decimals = int.tryParse(token['decimals']?.toString() ?? '0') ?? 0;
     if (decimals <= 0) return '$raw ${token['symbol']}';

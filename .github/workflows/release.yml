@@ -331,10 +331,257 @@ jobs:
             build/macos/Build/Products/Release/octra-wallet-macos-arm64.zip
             build/macos/Build/Products/Release/octra-wallet-macos-arm64.dmg
 
+
+  studio-windows:
+    name: OctraStudio Windows (x64)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (MinGW64 + OpenSSL)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-openssl
+
+      - name: Build native PVAC core DLL
+        shell: msys2 {0}
+        run: ./native/cpp/build_windows_msys2.sh
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.35.7'
+          cache: true
+
+      - name: Install Flutter dependencies
+        working-directory: apps/octra_studio
+        run: flutter pub get
+
+      - name: Build OctraStudio Windows app
+        working-directory: apps/octra_studio
+        run: flutter build windows --release
+
+      - name: Verify bundled native core
+        shell: pwsh
+        working-directory: apps/octra_studio
+        run: |
+          if (!(Test-Path "build/windows/x64/runner/Release/octra_core.dll")) {
+            Write-Error "octra_core.dll missing from OctraStudio bundle"
+            exit 1
+          }
+
+      - name: Package portable zip
+        shell: pwsh
+        working-directory: apps/octra_studio
+        run: |
+          Compress-Archive -Path build/windows/x64/runner/Release/* `
+            -DestinationPath octra-studio-windows-x64.zip
+
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Build NSIS installer
+        shell: pwsh
+        working-directory: apps/octra_studio
+        run: |
+          $version = (Select-String -Path pubspec.yaml -Pattern '^version: (.+)').Matches[0].Groups[1].Value -replace '\+.*', ''
+          $src = Join-Path $PWD 'build\windows\x64\runner\Release'
+          $out = Join-Path $PWD 'OctraStudio-Setup.exe'
+          if (!(Test-Path "$src\octra_core.dll")) {
+            Write-Error "Build output not found at $src"
+            exit 1
+          }
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=$version" "/DSRCDIR=$src" "/DOUTFILE=$out" "/DICONFILE=$PWD\windows\runner\resources\app_icon.ico" windows\installer.nsi
+          if (!(Test-Path $out)) {
+            Write-Error "Installer was not produced"
+            exit 1
+          }
+
+      - name: Upload OctraStudio Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-studio-windows
+          path: |
+            apps/octra_studio/octra-studio-windows-x64.zip
+            apps/octra_studio/OctraStudio-Setup.exe
+
+  studio-linux:
+    name: OctraStudio Linux (x64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang cmake ninja-build pkg-config \
+            libgtk-3-dev libsecret-1-dev libssl-dev python3
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.35.7'
+          cache: true
+
+      - name: Build native PVAC core (portable)
+        run: native/cpp/build_linux_release.sh
+
+      - name: Install Flutter dependencies
+        working-directory: apps/octra_studio
+        run: flutter pub get
+
+      - name: Build OctraStudio Linux app
+        working-directory: apps/octra_studio
+        run: flutter build linux --release
+
+      - name: Verify bundled native core
+        run: test -f apps/octra_studio/build/linux/x64/release/bundle/lib/liboctra_core.so
+
+      - name: Package tar.gz bundle
+        working-directory: apps/octra_studio
+        run: |
+          cd build/linux/x64/release
+          mv bundle octra-studio
+          tar -czf octra-studio-linux-x64.tar.gz octra-studio
+
+      - name: Build Debian package
+        working-directory: apps/octra_studio
+        run: |
+          PKG_VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //;s/+.*//')
+          BUNDLE="build/linux/x64/release/octra-studio"
+          DEB_ROOT="/tmp/octra-studio-deb"
+
+          mkdir -p "$DEB_ROOT/DEBIAN"
+          mkdir -p "$DEB_ROOT/usr/lib/octra-studio"
+          mkdir -p "$DEB_ROOT/usr/bin"
+          mkdir -p "$DEB_ROOT/usr/share/applications"
+          mkdir -p "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps"
+
+          cp -r "$BUNDLE"/. "$DEB_ROOT/usr/lib/octra-studio/"
+
+          cat > "$DEB_ROOT/usr/bin/octra-studio" << 'LAUNCHER'
+          #!/bin/bash
+          exec /usr/lib/octra-studio/octra_studio "$@"
+          LAUNCHER
+          chmod +x "$DEB_ROOT/usr/bin/octra-studio"
+
+          cat > "$DEB_ROOT/usr/share/applications/octra-studio.desktop" << 'DESKTOP'
+          [Desktop Entry]
+          Name=OctraStudio
+          Comment=Developer studio for the Octra Network
+          Exec=octra-studio
+          Icon=octra-studio
+          Terminal=false
+          Type=Application
+          Categories=Development;Finance;Network;
+          StartupWMClass=octra_studio
+          DESKTOP
+
+          cp assets/icon.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/octra-studio.png"
+
+          cat > "$DEB_ROOT/DEBIAN/control" << CONTROL
+          Package: octra-studio
+          Version: $PKG_VERSION
+          Section: devel
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-3-0, libsecret-1-0, libssl3
+          Maintainer: Octra Wallet <support@octrawalllet.com>
+          Description: OctraStudio
+           Developer studio for the Octra Network: programs IDE,
+           circle studio and manager, and node tools, built on the
+           Octra Wallet core.
+          CONTROL
+
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" \
+            build/linux/x64/release/octra-studio-linux-x64.deb
+
+      - name: Upload OctraStudio Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-studio-linux
+          path: |
+            apps/octra_studio/build/linux/x64/release/octra-studio-linux-x64.tar.gz
+            apps/octra_studio/build/linux/x64/release/octra-studio-linux-x64.deb
+
+  studio-macos:
+    name: OctraStudio macOS (arm64)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install OpenSSL
+        run: brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+
+      - name: Build native PVAC core dylib
+        run: native/cpp/build_macos.sh
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.35.7'
+          cache: true
+
+      - name: Install Flutter dependencies
+        working-directory: apps/octra_studio
+        run: flutter pub get
+
+      - name: Build OctraStudio macOS app
+        working-directory: apps/octra_studio
+        run: flutter build macos --release
+
+      - name: Bundle native core into app and re-sign
+        working-directory: apps/octra_studio
+        run: |
+          APP=$(ls -d build/macos/Build/Products/Release/*.app | head -1)
+          mkdir -p "$APP/Contents/Frameworks"
+          cp ../../native/cpp/target/macos/liboctra_core.dylib "$APP/Contents/Frameworks/"
+          codesign --force --sign - "$APP/Contents/Frameworks/liboctra_core.dylib"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep "$APP"
+
+      - name: Package portable zip
+        working-directory: apps/octra_studio
+        run: |
+          cd build/macos/Build/Products/Release
+          ditto -c -k --sequesterRsrc --keepParent *.app octra-studio-macos-arm64.zip
+
+      - name: Build DMG
+        working-directory: apps/octra_studio
+        run: |
+          APP=$(ls -d build/macos/Build/Products/Release/*.app | head -1)
+          mkdir -p /tmp/dmg-staging-studio
+          cp -r "$APP" /tmp/dmg-staging-studio/
+          ln -s /Applications /tmp/dmg-staging-studio/Applications
+          hdiutil create \
+            -volname "OctraStudio" \
+            -srcfolder /tmp/dmg-staging-studio \
+            -ov -format UDZO \
+            build/macos/Build/Products/Release/octra-studio-macos-arm64.dmg
+
+      - name: Upload OctraStudio macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-studio-macos
+          path: |
+            apps/octra_studio/build/macos/Build/Products/Release/octra-studio-macos-arm64.zip
+            apps/octra_studio/build/macos/Build/Products/Release/octra-studio-macos-arm64.dmg
+
   publish:
     name: Publish GitHub release
     runs-on: ubuntu-24.04
-    needs: [android, linux, windows, macos]
+    needs: [android, linux, windows, macos, studio-windows, studio-linux, studio-macos]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -387,6 +634,20 @@ jobs:
           cp artifacts/release-macos/octra-wallet-macos-arm64.dmg \
             "dist/Octra-Wallet-$TAG-macos-arm64.dmg"
 
+          # OctraStudio (desktop)
+          cp artifacts/release-studio-windows/octra-studio-windows-x64.zip \
+            "dist/OctraStudio-$TAG-windows-x64.zip"
+          cp artifacts/release-studio-windows/OctraStudio-Setup.exe \
+            "dist/OctraStudio-$TAG-windows-x64-Setup.exe"
+          cp artifacts/release-studio-linux/octra-studio-linux-x64.tar.gz \
+            "dist/OctraStudio-$TAG-linux-x64.tar.gz"
+          cp artifacts/release-studio-linux/octra-studio-linux-x64.deb \
+            "dist/OctraStudio-$TAG-linux-x64.deb"
+          cp artifacts/release-studio-macos/octra-studio-macos-arm64.zip \
+            "dist/OctraStudio-$TAG-macos-arm64.zip"
+          cp artifacts/release-studio-macos/octra-studio-macos-arm64.dmg \
+            "dist/OctraStudio-$TAG-macos-arm64.dmg"
+
           cd dist
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -409,4 +670,5 @@ jobs:
           name: Octra Wallet ${{ env.RELEASE_TAG }}
           body_path: ${{ env.NOTES_PATH }}
           generate_release_notes: ${{ env.NOTES_PATH == '' }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-beta') || contains(env.RELEASE_TAG, '-alpha') || contains(env.RELEASE_TAG, '-rc') }}
           files: dist/*

@@ -177,3 +177,50 @@ all (desktop sets fixed in v1.4.2); signed release pipeline with
 - **Name**: "OctraStudio" uses the Octra name like "Octra
   Wallet" does; a one-line blessing from the Octra founder is
   the same gate noted for the dev-wallet bundle.
+
+## F. Better than webcli — and the beta outcome (2026-12-06)
+
+Where this build deliberately goes past the official client:
+
+1. **One vault, every surface** — webcli is a desktop browser
+   app. Here the same wallet runs on Android and desktop, and
+   OctraStudio is a native app next to it, not a web page.
+2. **Circles on mobile** — the circle browser works on the
+   phone, with sealed decryption and program-call confirmations
+   native to the wallet.
+3. **Networks that heal themselves** — scanner routing,
+   node-direct endpoints, endpoint health checks, and
+   plain-language errors. webcli shows the node's raw text;
+   this app translates it.
+4. **Dual-profile PVAC, automatic** — mainnet legacy keys and
+   devnet extended keys coexist; the profile follows the
+   network. webcli makes the user manage the key switch by
+   hand; registration here submits the canonical key_switch
+   transaction itself.
+5. **Passcode-grade vault lock** with biometrics, lockout and
+   auto-lock — matched to upstream's own rules.
+6. **Dry-run publishing** — circle publishes and asset
+   replaces itemize sizes, chunking and fees before anything
+   is signed. webcli's flows confirm after the fact.
+7. **Watch-only wallets, encrypted backup files, activity
+   alerts** — none exist in webcli.
+8. **Reproducible public builds** — every asset comes from
+   the public CI pipeline with checksums.
+
+Shipped in v1.5.0-beta.1 (see the release notes): audit items
+B6 (passcode), B8 (watch-only), B9 (backup file), B3 (program
+explorer/console), D1 (Programs IDE — compile/deploy via the
+node's compiler; verify endpoint not yet wired), D2 (circle
+manager), D3 (binary uploads), D4 (projects, IDE), D5
+(console), D6 (node panel — connect/health; bundling a node
+remains the separate dev-wallet project), D7 (tx inspector),
+D8 (migration checker; faucet links dropped — no public
+faucet exists), D9 (templates gallery, IDE), D10 (dry-run).
+
+Still open after the beta: B1 (cipher-proof migration), B2
+(deep bridge surface beyond the 12 shipped methods), B4
+(local API keys), B5 (cipher explorer), B7 (system push
+notifications — in-app alerts shipped), B10 (per-token
+prices — no source exists), B12 (iOS release). The shape
+decision in §E is resolved: OctraStudio is a standalone app.
+The name-blessing note in §E still stands.

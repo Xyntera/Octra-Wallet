@@ -614,3 +614,43 @@ founder's own wallet + 0.2 OCT devnet — the flow is byte-checked
 against webcli but unexercised), webview rendering on a device,
 and a live sealed_read circle fetch (still no sealed circle to
 test against; crypto remains proven against webcli's own code).
+
+## 15. The beta build-out (2026-12-06, v1.5.0-beta.1)
+
+Everything from the app + OctraStudio audit that could be built
+on verified ground, shipped as a beta on the `beta` branch:
+
+- Passcode upgrade (upstream rules) with keypad/passcode lock
+  modes; legacy PINs grandfathered (test/passcode_test.dart).
+- Watch-only wallets with signing refused at the core signer,
+  guarded sheets, hidden secret-bearing menu items, Home banner.
+- Encrypted backup export/restore (vault KDF + AES-256-GCM
+  envelope, mode 'backup').
+- Developer Tools: program console, tx inspector, migration
+  checker, node panel with endpoint health checks. Standalone
+  program support in the core (compile/address/deploy/view/call)
+  mirrors webcli /api/program/* and /api/contract/deploy;
+  compile + address derivation verified live against a public
+  devnet peer node before the UI was written.
+- Circle bridge grows to 12 methods (circle.info,
+  program.storage, wallet.address added).
+- Activity alerts: incoming-payment detection on refresh with a
+  per-wallet/network baseline; Home banner + History badge.
+- Circle Studio publish confirmation is an itemized dry-run
+  with cap checks (32 MiB / sealed 2 MiB) before signing.
+- OctraStudio ships as a standalone desktop app
+  (apps/octra_studio): Programs IDE (node-compiled AML, the
+  official templates, project save/load), Circle Manager
+  (existing circles, binary uploads via file picker, dry-run
+  replaces), Dev Tools, and the full wallet — one vault shared
+  with the wallet app. Release workflow gains three studio jobs
+  and publishes both apps in one (pre)release.
+
+Consciously not in this beta, with reasons recorded in the
+audit doc §F: cipher-proof PVAC migration (needs cross-stack
+proof operations; the app still detects the route and stops
+cleanly), the deep circle-bridge surface (object state
+machines / member ops), iOS release, system push notifications
+(in-app alerts instead), per-token prices (no price source
+exists on Octra today), and a public devnet faucet link (none
+exists).

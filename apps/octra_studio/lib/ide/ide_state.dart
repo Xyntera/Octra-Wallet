@@ -26,6 +26,7 @@ class IdeTab {
           'circle-studio': 'Circle Studio',
           'circle-manager': 'Circle Manager',
           'dev-tools': 'Developer Tools',
+          'chain-tools': 'Chain Tools',
           'wallet': 'Wallet',
         }[id]!
       : id.split('/').last;

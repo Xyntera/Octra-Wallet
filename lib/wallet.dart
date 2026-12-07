@@ -2881,6 +2881,131 @@ class WalletController extends ChangeNotifier {
     }
   }
 
+  // --- Bridge back (wOCT -> OCT) ---
+  //
+  // The reverse of bridgeLockToEth, mirroring upstream bridge.js
+  // doReverse: the user approves + burns wOCT in their EVM wallet
+  // (Ethereum mainnet), and the bridge unlocks the OCT on Octra
+  // automatically (~2 min). This app builds the exact calldata,
+  // then tracks the burn and the unlock.
+
+  static String _ethUint(BigInt v) => v.toRadixString(16).padLeft(64, '0');
+
+  /// ERC-20 approve calldata: let the bridge contract spend the
+  /// wOCT that is about to be burned. '' on a bad amount.
+  String bridgeBackApproveCalldata(String humanAmount) {
+    final raw = _parseUnits(humanAmount, 6);
+    if (raw == null || (int.tryParse(raw) ?? 0) <= 0) return '';
+    final spender =
+        kBridgeEthContract.substring(2).toLowerCase().padLeft(64, '0');
+    return '0x095ea7b3$spender${_ethUint(BigInt.parse(raw))}';
+  }
+
+  /// Bridge burn calldata: burn wOCT and name the Octra address
+  /// that receives the unlocked OCT. ABI-encodes (string, uint)
+  /// exactly like upstream's abiEncodeStringUint. '' on bad input.
+  String bridgeBackBurnCalldata(String octraRecipient, String humanAmount) {
+    final raw = _parseUnits(humanAmount, 6);
+    final recip = octraRecipient.trim();
+    if (raw == null || (int.tryParse(raw) ?? 0) <= 0 || recip.isEmpty) {
+      return '';
+    }
+    final strHex = recip.codeUnits
+        .map((c) => c.toRadixString(16).padLeft(2, '0'))
+        .join();
+    final paddedStr = strHex.padRight(
+        ((strHex.length + 63) ~/ 64) * 64, '0');
+    return '0xe3e3aed0'
+        '${_ethUint(BigInt.from(0x40))}'
+        '${_ethUint(BigInt.parse(raw))}'
+        '${_ethUint(BigInt.from(recip.length))}'
+        '$paddedStr';
+  }
+
+  /// Record a submitted burn so the unlock can be tracked.
+  /// Returns an error string, or null on success.
+  Future<String?> bridgeBackRecord({
+    required String burnTxHash,
+    required String recipient,
+    required String humanAmount,
+  }) async {
+    final hash = burnTxHash.trim();
+    if (!RegExp(r'^0x[0-9a-fA-F]{64}$').hasMatch(hash)) {
+      return 'That does not look like an Ethereum tx hash (0x + 64 hex).';
+    }
+    final raw = _parseUnits(humanAmount, 6);
+    if (raw == null || (int.tryParse(raw) ?? 0) <= 0) {
+      return 'Invalid amount.';
+    }
+    double? balanceBefore;
+    try {
+      final bn = await rpc.getBalanceAndNonce(recipient.trim());
+      balanceBefore = (bn['balance'] as num?)?.toDouble();
+    } catch (_) {}
+    bridgeHistory.insert(0, {
+      'direction': 'e2o',
+      'burn_tx_hash': hash,
+      'recipient': recipient.trim(),
+      'amount_raw': raw,
+      'status': 'burn_pending',
+      'balance_before': balanceBefore,
+      'created_at': DateTime.now().toIso8601String(),
+    });
+    await _saveBridgeHistory();
+    notifyListeners();
+    return null;
+  }
+
+  /// Re-check one bridge-back entry: the Ethereum receipt first,
+  /// then (once burned) whether the OCT unlock has landed for the
+  /// recipient, by comparing balances.
+  Future<void> refreshBridgeBackEntry(Map<String, dynamic> entry) async {
+    try {
+      final hash = entry['burn_tx_hash']?.toString() ?? '';
+      if (hash.isEmpty) return;
+      if (entry['status'] == 'burn_pending' ||
+          entry['status'] == 'burned' ||
+          entry['last_error'] != null) {
+        final eth = RpcClient(baseUrl: kEthRpcUrl);
+        try {
+          final res = await eth.rpcCall('eth_getTransactionReceipt', [hash]);
+          final result = res.json is Map ? (res.json as Map)['result'] : null;
+          if (result is Map) {
+            final status = result['status']?.toString();
+            if (status == '0x0') {
+              entry['status'] = 'failed';
+              entry['last_error'] = 'burn tx reverted on Ethereum';
+            } else if (status == '0x1') {
+              entry['status'] = 'burned';
+              entry['last_error'] = null;
+            }
+          } else {
+            entry['last_error'] = 'waiting for ETH confirmation';
+          }
+        } finally {
+          eth.close();
+        }
+      }
+      if (entry['status'] == 'burned') {
+        final before = (entry['balance_before'] as num?)?.toDouble();
+        final rawAmt = int.tryParse(entry['amount_raw']?.toString() ?? '');
+        final recip = entry['recipient']?.toString() ?? '';
+        if (before != null && rawAmt != null && recip.isNotEmpty) {
+          final bn = await rpc.getBalanceAndNonce(recip);
+          final now = (bn['balance'] as num?)?.toDouble() ?? 0;
+          if (now + 0.000001 >= before + rawAmt / 1000000.0) {
+            entry['status'] = 'unlocked';
+          }
+        }
+      }
+      entry['last_checked'] = DateTime.now().toIso8601String();
+      await _saveBridgeHistory();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Bridge-back refresh error: $e');
+    }
+  }
+
   // --- HD derived accounts (upstream /api/wallet/derive) ---
 
   /// Derive the next account from the current wallet's seed phrase and add

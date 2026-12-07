@@ -11,6 +11,7 @@ import 'package:ouqro_wallet/ui/home.dart';
 import 'package:ouqro_wallet/wallet.dart';
 
 import '../pages/circle_manager.dart';
+import 'chain_tools.dart';
 import 'code_editor.dart';
 import 'ide_state.dart';
 import 'ide_theme.dart';
@@ -31,7 +32,9 @@ class _IdeShellState extends State<IdeShell> {
   final ide = IdeController();
   final _params = TextEditingController();
   final _keys = FocusNode();
-  bool _inspectorVisible = true;
+  // Simple by default (the design direction): the inspector
+  // stays hidden until you compile or ask for it.
+  bool _inspectorVisible = false;
 
   WalletController get _ctrl => context.read<WalletController>();
 
@@ -137,6 +140,7 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('View: Circle Studio', () => ide.openTab(const IdeTab.special('circle-studio'))),
       PaletteItem('View: Circle Manager', () => ide.openTab(const IdeTab.special('circle-manager'))),
       PaletteItem('View: Developer Tools', () => ide.openTab(const IdeTab.special('dev-tools'))),
+      PaletteItem('View: Chain Tools (Bridge & Swap)', () => ide.openTab(const IdeTab.special('chain-tools'))),
       PaletteItem('View: Wallet', () => ide.openTab(const IdeTab.special('wallet'))),
       PaletteItem('View: Explorer', () => ide.setSideView(SideView.explorer)),
       PaletteItem('View: Search', () => ide.setSideView(SideView.search)),
@@ -158,6 +162,7 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('Circle Studio', () => ide.openTab(const IdeTab.special('circle-studio')), subtitle: 'tab'),
       PaletteItem('Circle Manager', () => ide.openTab(const IdeTab.special('circle-manager')), subtitle: 'tab'),
       PaletteItem('Developer Tools', () => ide.openTab(const IdeTab.special('dev-tools')), subtitle: 'tab'),
+      PaletteItem('Chain Tools', () => ide.openTab(const IdeTab.special('chain-tools')), subtitle: 'tab'),
       PaletteItem('Wallet', () => ide.openTab(const IdeTab.special('wallet')), subtitle: 'tab'),
     ];
   }
@@ -370,6 +375,16 @@ class _IdeShellState extends State<IdeShell> {
           item(Icons.hub_outlined, SideView.circles, 'Circles'),
           item(Icons.code, SideView.contracts, 'Contracts & Deploy'),
           item(Icons.account_circle_outlined, SideView.accounts, 'Accounts'),
+          Tooltip(
+            message: 'Chain Tools — Bridge & Swap',
+            child: GestureDetector(
+              onTap: () => ide.openTab(const IdeTab.special('chain-tools')),
+              child: const SizedBox(
+                width: 52, height: 48,
+                child: Icon(Icons.swap_horiz, size: 22, color: Ide.faint),
+              ),
+            ),
+          ),
           const Spacer(),
           Tooltip(
             message: 'Developer Tools',
@@ -751,8 +766,11 @@ class _IdeShellState extends State<IdeShell> {
           if (ide.compiling)
             Text('compiling…', style: Ide.uiSize(11.5, color: Ide.amber))
           else if (ide.compileResult != null)
-            Text('compiled · ${ide.compileResult!['size'] ?? '?'} bytes',
-                style: Ide.uiSize(11.5, color: Ide.green)),
+            GestureDetector(
+              onTap: () => setState(() => _inspectorVisible = !_inspectorVisible),
+              child: Text('compiled · ${ide.compileResult!['size'] ?? '?'} bytes · inspector',
+                  style: Ide.uiSize(11.5, color: Ide.green)),
+            ),
           const SizedBox(width: 10),
           IconButton(
             tooltip: 'Compile (node)',
@@ -781,6 +799,7 @@ class _IdeShellState extends State<IdeShell> {
         'circle-studio' => CircleStudioPage(controller: ctrl),
         'circle-manager' => const CircleManagerPage(),
         'dev-tools' => const DevToolsPage(),
+        'chain-tools' => const ChainToolsTab(),
         'wallet' => const HomeTabScaffold(),
         _ => WelcomeTab(
             ide: ide,

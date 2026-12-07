@@ -21,6 +21,10 @@ const String kBridgeWoctAddress = '0x4647e1fE715c9e23959022C2416C71867F5a6E80';
 const String kBridgeEthContract = '0xE7eD69b852fd2a1406080B26A37e8E04e7dA4caE';
 const String kBridgeFeeOu = '1000';
 
+/// Public Ethereum mainnet JSON-RPC (the endpoint upstream's
+/// bridge page uses) — for reading wOCT burn receipts.
+const String kEthRpcUrl = 'https://ethereum-rpc.publicnode.com';
+
 class RpcClient {
   final String baseUrl;
   final http.Client _client;

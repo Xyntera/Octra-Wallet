@@ -399,6 +399,7 @@ class CodeEditorState extends State<CodeEditor> {
                     cursorColor: Ide.accent,
                     decoration: const InputDecoration(
                       border: InputBorder.none,
+                      filled: false,
                       contentPadding: EdgeInsets.fromLTRB(14, 12, 16, 24),
                       isCollapsed: true,
                     ),

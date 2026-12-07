@@ -306,7 +306,8 @@ class _IdeShellState extends State<IdeShell> {
   @override
   Widget build(BuildContext context) {
     final ctrl = context.watch<WalletController>();
-    return ListenableBuilder(
+    return IdeMaterialRoot(
+      child: ListenableBuilder(
       listenable: ide,
       builder: (context, _) {
         return Focus(
@@ -357,6 +358,7 @@ class _IdeShellState extends State<IdeShell> {
           ),
         );
       },
+      ),
     );
   }
 

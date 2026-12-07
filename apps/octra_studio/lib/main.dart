@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
@@ -105,6 +106,16 @@ class _OctraStudioAppState extends State<OctraStudioApp>
     return CupertinoApp(
       navigatorKey: _navigatorKey,
       title: 'OctraStudio',
+      // The IDE half of the app is built with Material widgets
+      // (TextField, DropdownButton, Switch, SnackBar…). Without
+      // MaterialLocalizations those widgets throw while building
+      // and render as grey boxes in release builds — this delegate
+      // set is what keeps the editor and every form field alive.
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+      ],
       theme: CupertinoThemeData(
         brightness: Brightness.dark,
         primaryColor: Brand.accent,

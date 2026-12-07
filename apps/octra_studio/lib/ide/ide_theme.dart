@@ -36,3 +36,60 @@ class Ide {
   static TextStyle monoSize(double size, {Color? color}) =>
       GoogleFonts.robotoMono(color: color ?? text, fontSize: size, height: 1.55);
 }
+
+/// The Material foundation the IDE stands on. The app root is a
+/// CupertinoApp (the vault gate's design), so without this wrapper
+/// the workbench's Material widgets fall back to the light
+/// fallback theme — and without MaterialLocalizations (provided
+/// at the app root) TextField and friends throw while building
+/// and render as grey boxes in release builds, which is exactly
+/// the "blank grey editor" bug this prevents. Dark theme in the
+/// workbench palette, a Material ancestor, and a
+/// ScaffoldMessenger for snackbars.
+class IdeMaterialRoot extends StatelessWidget {
+  final Widget child;
+  const IdeMaterialRoot({super.key, required this.child});
+
+  static ThemeData get theme {
+    const scheme = ColorScheme.dark(
+      primary: Ide.accent,
+      secondary: Ide.violet,
+      surface: Ide.panel,
+      error: Ide.red,
+      onPrimary: Colors.white,
+      onSurface: Ide.text,
+    );
+    return ThemeData(
+      brightness: Brightness.dark,
+      colorScheme: scheme,
+      scaffoldBackgroundColor: Ide.bg,
+      canvasColor: Ide.panel,
+      dividerColor: Ide.lineSoft,
+      textTheme: GoogleFonts.outfitTextTheme(
+          ThemeData(brightness: Brightness.dark).textTheme),
+      inputDecorationTheme: const InputDecorationTheme(
+        filled: true,
+        fillColor: Color(0xFF23232F),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.all(Radius.circular(8)),
+            borderSide: BorderSide.none),
+      ),
+      snackBarTheme: const SnackBarThemeData(
+        backgroundColor: Color(0xFF23232F),
+        contentTextStyle: TextStyle(color: Ide.text),
+      ),
+      useMaterial3: true,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Theme(
+      data: theme,
+      child: Material(
+        type: MaterialType.transparency,
+        child: ScaffoldMessenger(child: child),
+      ),
+    );
+  }
+}

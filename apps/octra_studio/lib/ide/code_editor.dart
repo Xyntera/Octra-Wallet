@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'ide_theme.dart';
 
@@ -70,35 +71,50 @@ class AmlController extends TextEditingController {
   }
 }
 
-/// Editor with a line-number gutter and synchronized scrolling.
-/// Reports cursor line/col through [onCursor].
+/// The workbench code editor: line-number gutter with a current-line
+/// marker, find & replace bar, go-to-line, zoom, Tab indentation,
+/// Enter auto-indent and bracket auto-close / type-over — the
+/// editing behaviors a developer expects, on a plain Flutter field.
 class CodeEditor extends StatefulWidget {
   final AmlController controller;
   final void Function(int line, int col)? onCursor;
   const CodeEditor({super.key, required this.controller, this.onCursor});
 
   @override
-  State<CodeEditor> createState() => _CodeEditorState();
+  State<CodeEditor> createState() => CodeEditorState();
 }
 
-class _CodeEditorState extends State<CodeEditor> {
+class CodeEditorState extends State<CodeEditor> {
   final _vScroll = ScrollController();
   final _gutterScroll = ScrollController();
+  final _findQuery = TextEditingController();
+  final _replaceQuery = TextEditingController();
   bool _syncing = false;
+  double _fontSize = 13;
+  int _cursorLine = 1;
+  bool _findVisible = false;
+  bool _replaceMode = false;
+  List<int> _matches = const [];
+  int _matchIndex = 0;
+
+  AmlController get _c => widget.controller;
+  double get _lineHeight => _fontSize * 1.55;
 
   @override
   void initState() {
     super.initState();
     _vScroll.addListener(_syncGutter);
-    widget.controller.addListener(_onChange);
+    _c.addListener(_onChange);
   }
 
   @override
   void dispose() {
     _vScroll.removeListener(_syncGutter);
-    widget.controller.removeListener(_onChange);
+    _c.removeListener(_onChange);
     _vScroll.dispose();
     _gutterScroll.dispose();
+    _findQuery.dispose();
+    _replaceQuery.dispose();
     super.dispose();
   }
 
@@ -111,61 +127,382 @@ class _CodeEditorState extends State<CodeEditor> {
 
   void _onChange() {
     if (!mounted) return;
-    setState(() {});
-    final sel = widget.controller.selection;
-    if (sel.isValid && widget.onCursor != null) {
-      final upTo = widget.controller.text
-          .substring(0, sel.baseOffset.clamp(0, widget.controller.text.length));
+    final sel = _c.selection;
+    if (sel.isValid) {
+      final upTo =
+          _c.text.substring(0, sel.baseOffset.clamp(0, _c.text.length));
       final lines = upTo.split('\n');
-      widget.onCursor!(lines.length, lines.last.length + 1);
+      _cursorLine = lines.length;
+      widget.onCursor?.call(lines.length, lines.last.length + 1);
     }
+    setState(() {});
   }
+
+  // ── public controls (driven by the shell) ─────────────────────
+
+  void showFind({bool replace = false}) {
+    setState(() {
+      _findVisible = true;
+      _replaceMode = replace;
+      final sel = _c.selection;
+      if (sel.isValid && !sel.isCollapsed) {
+        _findQuery.text = _c.text.substring(sel.start, sel.end);
+      }
+    });
+    _recomputeMatches();
+  }
+
+  void hideFind() => setState(() => _findVisible = false);
+
+  void zoom(double delta) {
+    setState(() => _fontSize = (_fontSize + delta).clamp(10, 22));
+  }
+
+  void resetZoom() => setState(() => _fontSize = 13);
+
+  void goToLine(int line) {
+    final lines = _c.text.split('\n');
+    final target = line.clamp(1, lines.length);
+    var offset = 0;
+    for (var i = 0; i < target - 1; i++) {
+      offset += lines[i].length + 1;
+    }
+    _c.selection = TextSelection.collapsed(offset: offset);
+  }
+
+  // ── find & replace ────────────────────────────────────────────
+
+  void _recomputeMatches() {
+    final q = _findQuery.text;
+    if (q.isEmpty) {
+      setState(() => _matches = const []);
+      return;
+    }
+    final hay = _c.text.toLowerCase();
+    final needle = q.toLowerCase();
+    final found = <int>[];
+    var from = 0;
+    while (true) {
+      final i = hay.indexOf(needle, from);
+      if (i < 0) break;
+      found.add(i);
+      from = i + 1;
+    }
+    setState(() {
+      _matches = found;
+      _matchIndex = 0;
+    });
+  }
+
+  void _jumpToMatch(int index) {
+    if (_matches.isEmpty) return;
+    final i = index % _matches.length;
+    final start = _matches[i];
+    setState(() => _matchIndex = i);
+    _c.selection = TextSelection(
+        baseOffset: start, extentOffset: start + _findQuery.text.length);
+  }
+
+  void _findNext() {
+    if (_matches.isEmpty) _recomputeMatches();
+    final after = _c.selection.isValid ? _c.selection.start : -1;
+    var next = _matches.indexWhere((m) => m > after);
+    if (next < 0) next = 0;
+    _jumpToMatch(next);
+  }
+
+  void _findPrev() {
+    if (_matches.isEmpty) _recomputeMatches();
+    final before = _c.selection.isValid ? _c.selection.start : 1 << 30;
+    var prev = -1;
+    for (var i = 0; i < _matches.length; i++) {
+      if (_matches[i] < before) prev = i;
+    }
+    _jumpToMatch(prev < 0 ? _matches.length - 1 : prev);
+  }
+
+  void _replaceNext() {
+    final q = _findQuery.text;
+    if (q.isEmpty) return;
+    final sel = _c.selection;
+    if (sel.isValid &&
+        !sel.isCollapsed &&
+        _c.text.substring(sel.start, sel.end).toLowerCase() == q.toLowerCase()) {
+      _setText(
+        _c.text.replaceRange(sel.start, sel.end, _replaceQuery.text),
+        sel.start + _replaceQuery.text.length,
+      );
+      _recomputeMatches();
+    }
+    _findNext();
+  }
+
+  void _replaceAll() {
+    final q = _findQuery.text;
+    if (q.isEmpty) return;
+    final count = _matches.length;
+    if (count == 0) return;
+    final next = _c.text.replaceAll(
+        RegExp(RegExp.escape(q), caseSensitive: false), _replaceQuery.text);
+    _setText(next, 0);
+    _recomputeMatches();
+  }
+
+  // ── editing behaviors ─────────────────────────────────────────
+
+  void _setText(String text, int cursor) {
+    _c.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: cursor.clamp(0, text.length)),
+    );
+  }
+
+  static const _pairs = {'(': ')', '{': '}', '[': ']', '"': '"'};
+  static const _closers = {')', '}', ']', '"'};
+
+  KeyEventResult _onEditorKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final sel = _c.selection;
+    if (!sel.isValid) return KeyEventResult.ignored;
+    final text = _c.text;
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.tab) {
+      final shift = HardwareKeyboard.instance.isShiftPressed;
+      if (!shift && sel.isCollapsed) {
+        _setText(text.replaceRange(sel.start, sel.end, '  '), sel.start + 2);
+      } else {
+        // Dedent the cursor's line by up to two spaces.
+        final lineStart = text.lastIndexOf('\n', sel.start - 1) + 1;
+        var remove = 0;
+        while (remove < 2 &&
+            lineStart + remove < text.length &&
+            text[lineStart + remove] == ' ') {
+          remove++;
+        }
+        if (remove > 0) {
+          _setText(text.replaceRange(lineStart, lineStart + remove, ''),
+              sel.start - remove);
+        }
+      }
+      return KeyEventResult.handled;
+    }
+
+    if (key == LogicalKeyboardKey.enter && !HardwareKeyboard.instance.isShiftPressed) {
+      final lineStart = sel.start == 0
+          ? 0
+          : text.lastIndexOf('\n', sel.start - 1) + 1;
+      final lineUpTo = text.substring(lineStart, sel.start);
+      final indent = RegExp(r'^[ ]*').firstMatch(lineUpTo)?.group(0) ?? '';
+      final extra = lineUpTo.trimRight().endsWith('{') ? '  ' : '';
+      final insert = '\n$indent$extra';
+      _setText(text.replaceRange(sel.start, sel.end, insert),
+          sel.start + insert.length);
+      return KeyEventResult.handled;
+    }
+
+    if (key == LogicalKeyboardKey.backspace && sel.isCollapsed && sel.start > 0) {
+      final prev = text[sel.start - 1];
+      final next = sel.start < text.length ? text[sel.start] : '';
+      if (_pairs[prev] == next) {
+        _setText(text.replaceRange(sel.start - 1, sel.start + 1, ''),
+            sel.start - 1);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    final ch = event.character;
+    if (ch != null && ch.length == 1 && sel.isCollapsed) {
+      // Type-over an existing closer.
+      if (_closers.contains(ch) &&
+          sel.start < text.length &&
+          text[sel.start] == ch) {
+        _c.selection = TextSelection.collapsed(offset: sel.start + 1);
+        return KeyEventResult.handled;
+      }
+      // Auto-close an opener.
+      if (_pairs.containsKey(ch)) {
+        if (ch == '"') {
+          final prevOk = sel.start == 0 ||
+              !RegExp(r'[A-Za-z0-9_]').hasMatch(text[sel.start - 1]);
+          if (!prevOk) return KeyEventResult.ignored;
+        }
+        _setText(
+          text.replaceRange(sel.start, sel.end, '$ch${_pairs[ch]}'),
+          sel.start + 1,
+        );
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  // ── build ─────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    final lineCount = '\n'.allMatches(widget.controller.text).length + 1;
-    final gutterWidth = (lineCount.toString().length * 9.0) + 22;
+    final lineCount = '\n'.allMatches(_c.text).length + 1;
+    final gutterWidth = (lineCount.toString().length * 9.0) + 24;
+    final style = Ide.mono.copyWith(fontSize: _fontSize, height: 1.55);
     return Container(
       color: Ide.bg,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Stack(
         children: [
-          // Gutter
-          Container(
-            width: gutterWidth,
-            color: Ide.bg,
-            child: ListView.builder(
-              controller: _gutterScroll,
-              physics: const NeverScrollableScrollPhysics(),
-              padding: const EdgeInsets.only(top: 12, right: 10),
-              itemCount: lineCount,
-              itemBuilder: (_, i) => SizedBox(
-                height: 12.5 * 1.55,
-                child: Text('${i + 1}',
-                    textAlign: TextAlign.right,
-                    style: Ide.monoSize(12.5, color: Ide.faint)),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Gutter
+              Container(
+                width: gutterWidth,
+                color: Ide.bg,
+                child: ListView.builder(
+                  controller: _gutterScroll,
+                  physics: const NeverScrollableScrollPhysics(),
+                  padding: const EdgeInsets.only(top: 12, right: 10),
+                  itemCount: lineCount,
+                  itemBuilder: (_, i) => Container(
+                    height: _lineHeight,
+                    alignment: Alignment.centerRight,
+                    decoration: BoxDecoration(
+                      border: Border(
+                        right: BorderSide(
+                          color: i + 1 == _cursorLine
+                              ? Ide.accent
+                              : Colors.transparent,
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                    child: Text('${i + 1}',
+                        style: Ide.monoSize(_fontSize,
+                            color: i + 1 == _cursorLine
+                                ? Ide.text
+                                : Ide.faint)),
+                  ),
+                ),
               ),
-            ),
-          ),
-          Container(width: 1, color: Ide.lineSoft),
-          // Text
-          Expanded(
-            child: TextField(
-              controller: widget.controller,
-              scrollController: _vScroll,
-              maxLines: null,
-              expands: true,
-              keyboardType: TextInputType.multiline,
-              style: Ide.mono,
-              cursorColor: Ide.accent,
-              decoration: const InputDecoration(
-                border: InputBorder.none,
-                contentPadding: EdgeInsets.fromLTRB(14, 12, 16, 24),
-                isCollapsed: true,
+              Container(width: 1, color: Ide.lineSoft),
+              // Text
+              Expanded(
+                child: Focus(
+                  onKeyEvent: _onEditorKey,
+                  child: TextField(
+                    controller: _c,
+                    scrollController: _vScroll,
+                    maxLines: null,
+                    expands: true,
+                    keyboardType: TextInputType.multiline,
+                    style: style,
+                    cursorColor: Ide.accent,
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      contentPadding: EdgeInsets.fromLTRB(14, 12, 16, 24),
+                      isCollapsed: true,
+                    ),
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
+          if (_findVisible) _findBar(),
         ],
+      ),
+    );
+  }
+
+  Widget _findBar() {
+    Widget smallBtn(IconData icon, VoidCallback run, String tip) => Tooltip(
+          message: tip,
+          child: GestureDetector(
+            onTap: run,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Icon(icon, size: 15, color: Ide.muted),
+            ),
+          ),
+        );
+    InputDecoration dec(String hint) => InputDecoration(
+          hintText: hint,
+          hintStyle: Ide.uiSize(12, color: Ide.faint),
+          filled: true,
+          fillColor: const Color(0xFF2A2A38),
+          border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(5),
+              borderSide: BorderSide.none),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          isCollapsed: true,
+        );
+    return Positioned(
+      top: 8,
+      right: 14,
+      child: Container(
+        width: 380,
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF25252F),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Ide.line),
+          boxShadow: const [
+            BoxShadow(color: Color(0x88000000), blurRadius: 18, offset: Offset(0, 6)),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _findQuery,
+                    style: Ide.uiSize(12.5),
+                    decoration: dec('Find'),
+                    onChanged: (_) => _recomputeMatches(),
+                    onSubmitted: (_) => _findNext(),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  _findQuery.text.isEmpty
+                      ? ''
+                      : _matches.isEmpty
+                          ? 'No results'
+                          : '${_matchIndex + 1} of ${_matches.length}',
+                  style: Ide.uiSize(11, color: Ide.faint),
+                ),
+                smallBtn(Icons.keyboard_arrow_up, _findPrev, 'Previous (Shift+Enter)'),
+                smallBtn(Icons.keyboard_arrow_down, _findNext, 'Next (Enter)'),
+                smallBtn(Icons.close, hideFind, 'Close (Esc)'),
+              ],
+            ),
+            if (_replaceMode) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _replaceQuery,
+                      style: Ide.uiSize(12.5),
+                      decoration: dec('Replace'),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  TextButton(
+                    onPressed: _replaceNext,
+                    child: Text('Replace', style: Ide.uiSize(12)),
+                  ),
+                  TextButton(
+                    onPressed: _replaceAll,
+                    child: Text('All', style: Ide.uiSize(12)),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

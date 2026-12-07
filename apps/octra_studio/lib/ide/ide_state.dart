@@ -27,6 +27,9 @@ class IdeTab {
           'circle-manager': 'Circle Manager',
           'dev-tools': 'Developer Tools',
           'chain-tools': 'Chain Tools',
+          'privacy': 'Privacy',
+          'docs': 'Documentation',
+          'ai': 'AI Assistant',
           'wallet': 'Wallet',
         }[id]!
       : id.split('/').last;
@@ -128,6 +131,25 @@ class IdeController extends ChangeNotifier {
       sideView = v;
       sidebarVisible = true;
     }
+    notifyListeners();
+  }
+
+  /// Write a file on behalf of an AI (Studio Bridge or the
+  /// built-in chat): creates or replaces the file, refreshes its
+  /// editor and opens it.
+  void applyAiFile(String path, String content) {
+    final p = path.trim();
+    if (p.isEmpty) return;
+    savedFiles[p] = content;
+    final ed = _editors[p];
+    if (ed != null && ed.text != content) {
+      ed.value = TextEditingValue(
+        text: content,
+        selection: const TextSelection.collapsed(offset: 0),
+      );
+    }
+    openTab(IdeTab.file(p));
+    log('AI', 'File written by AI: $p');
     notifyListeners();
   }
 
@@ -304,6 +326,78 @@ class IdeController extends ChangeNotifier {
       showPanel(PanelTab.problems);
     } finally {
       deploying = false;
+      notifyListeners();
+    }
+  }
+
+  // ── program loading + source verification ─────────────────────
+
+  Map<String, dynamic>? loadedProgram;
+  String? loadedProgramAddress;
+  String? verifyVerdict;
+  bool verifying = false;
+
+  static dynamic _findKey(dynamic node, List<String> keys) {
+    if (node is Map) {
+      for (final k in keys) {
+        if (node[k] != null) return node[k];
+      }
+      for (final v in node.values) {
+        final found = _findKey(v, keys);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  Future<void> loadProgram(WalletController ctrl, String address) async {
+    final addr = address.trim();
+    if (addr.isEmpty) return;
+    loadedProgram = await ctrl.programInfo(addr);
+    loadedProgramAddress = addr;
+    verifyVerdict = null;
+    notifyListeners();
+    log('Studio', 'Program $addr loaded into the Inspector.');
+  }
+
+  /// Source verification, the webcli way: compile the current
+  /// project and compare its code against the deployed program.
+  Future<void> verifyProgram(WalletController ctrl, String address) async {
+    final addr = address.trim();
+    if (addr.isEmpty || verifying) return;
+    verifying = true;
+    notifyListeners();
+    try {
+      if (compileResult == null) await compile(ctrl);
+      final info = await ctrl.programInfo(addr);
+      loadedProgram = info;
+      loadedProgramAddress = addr;
+      final compiledCode =
+          _findKey(compileResult, ['bytecode', 'code', 'byte_code']);
+      final chainCode =
+          _findKey(info, ['bytecode', 'code', 'byte_code']);
+      final compiledHash =
+          _findKey(compileResult, ['code_hash', 'codeHash', 'hash']);
+      final chainHash = _findKey(info, ['code_hash', 'codeHash', 'hash']);
+      if (compiledCode != null && chainCode != null) {
+        verifyVerdict = compiledCode.toString() == chainCode.toString()
+            ? '✓ Verified — this source compiles to the deployed program.'
+            : '✗ Mismatch — the compiled code differs from what is deployed at $addr.';
+      } else if (compiledHash != null && chainHash != null) {
+        verifyVerdict = compiledHash.toString() == chainHash.toString()
+            ? '✓ Verified — code hash matches the deployed program.'
+            : '✗ Mismatch — code hash differs from the deployed program.';
+      } else {
+        verifyVerdict =
+            'Compiled OK. The node did not expose a comparable code hash '
+            'for this program, so no byte-level verdict is possible — '
+            'both results are shown in the Inspector.';
+      }
+      log('Studio', 'Verify $addr: $verifyVerdict');
+    } catch (e) {
+      verifyVerdict = 'Verification failed: $e';
+    } finally {
+      verifying = false;
       notifyListeners();
     }
   }

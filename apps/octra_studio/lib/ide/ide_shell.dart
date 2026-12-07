@@ -11,8 +11,13 @@ import 'package:ouqro_wallet/ui/home.dart';
 import 'package:ouqro_wallet/wallet.dart';
 
 import '../pages/circle_manager.dart';
+import 'ai_panel.dart';
+import 'ai_settings.dart';
 import 'chain_tools.dart';
 import 'code_editor.dart';
+import 'docs_view.dart';
+import 'privacy_tab.dart';
+import 'studio_bridge.dart';
 import 'ide_state.dart';
 import 'ide_theme.dart';
 import 'palette.dart';
@@ -31,16 +36,77 @@ class IdeShell extends StatefulWidget {
 class _IdeShellState extends State<IdeShell> {
   final ide = IdeController();
   final _params = TextEditingController();
+  final _programAddr = TextEditingController();
+  AiSettings? _aiSettings;
+  StudioBridge? _bridge;
   final _keys = FocusNode();
+  final _editorKeys = <String, GlobalKey<CodeEditorState>>{};
   // Simple by default (the design direction): the inspector
   // stays hidden until you compile or ask for it.
   bool _inspectorVisible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Start the Studio Bridge so an external AI (Claude, Muse,
+    // scripts) can connect from the moment the studio opens.
+    AiSettings.load().then((s) async {
+      _aiSettings = s;
+      _bridge = StudioBridge(
+        ide: ide,
+        ctrlOf: () => context.read<WalletController>(),
+        settings: s,
+      );
+      await _bridge!.start();
+      if (mounted) setState(() {});
+    });
+  }
+
+  GlobalKey<CodeEditorState> _editorKeyFor(String path) =>
+      _editorKeys.putIfAbsent(path, () => GlobalKey<CodeEditorState>());
+
+  CodeEditorState? get _activeEditor {
+    final tab = ide.activeTab;
+    if (tab.special) return null;
+    return _editorKeys[tab.id]?.currentState;
+  }
+
+  Future<void> _goToLineFlow() async {
+    final ed = _activeEditor;
+    if (ed == null) return;
+    final input = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        final c = TextEditingController();
+        return AlertDialog(
+          backgroundColor: const Color(0xFF25252F),
+          title: Text('Go to line', style: Ide.uiSize(15, color: Colors.white, weight: FontWeight.w600)),
+          content: TextField(
+            controller: c,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            style: Ide.uiSize(14),
+            decoration: const InputDecoration(hintText: 'Line number'),
+            onSubmitted: (v) => Navigator.pop(ctx, v),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Go')),
+          ],
+        );
+      },
+    );
+    final n = int.tryParse(input ?? '');
+    if (n != null) ed.goToLine(n);
+  }
 
   WalletController get _ctrl => context.read<WalletController>();
 
   @override
   void dispose() {
+    _bridge?.stop();
     _params.dispose();
+    _programAddr.dispose();
     _keys.dispose();
     ide.dispose();
     super.dispose();
@@ -141,6 +207,9 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('View: Circle Manager', () => ide.openTab(const IdeTab.special('circle-manager'))),
       PaletteItem('View: Developer Tools', () => ide.openTab(const IdeTab.special('dev-tools'))),
       PaletteItem('View: Chain Tools (Bridge & Swap)', () => ide.openTab(const IdeTab.special('chain-tools'))),
+      PaletteItem('View: Privacy Tools', () => ide.openTab(const IdeTab.special('privacy'))),
+      PaletteItem('View: Documentation', () => ide.openTab(const IdeTab.special('docs'))),
+      PaletteItem('View: AI Assistant', () => ide.openTab(const IdeTab.special('ai'))),
       PaletteItem('View: Wallet', () => ide.openTab(const IdeTab.special('wallet'))),
       PaletteItem('View: Explorer', () => ide.setSideView(SideView.explorer)),
       PaletteItem('View: Search', () => ide.setSideView(SideView.search)),
@@ -163,6 +232,9 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('Circle Manager', () => ide.openTab(const IdeTab.special('circle-manager')), subtitle: 'tab'),
       PaletteItem('Developer Tools', () => ide.openTab(const IdeTab.special('dev-tools')), subtitle: 'tab'),
       PaletteItem('Chain Tools', () => ide.openTab(const IdeTab.special('chain-tools')), subtitle: 'tab'),
+      PaletteItem('Privacy', () => ide.openTab(const IdeTab.special('privacy')), subtitle: 'tab'),
+      PaletteItem('Documentation', () => ide.openTab(const IdeTab.special('docs')), subtitle: 'tab'),
+      PaletteItem('AI Assistant', () => ide.openTab(const IdeTab.special('ai')), subtitle: 'tab'),
       PaletteItem('Wallet', () => ide.openTab(const IdeTab.special('wallet')), subtitle: 'tab'),
     ];
   }
@@ -192,6 +264,30 @@ class _IdeShellState extends State<IdeShell> {
     }
     if (key == LogicalKeyboardKey.keyS) {
       ide.saveProject();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyF) {
+      _activeEditor?.showFind();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyH) {
+      _activeEditor?.showFind(replace: true);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyG) {
+      _goToLineFlow();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.equal || key == LogicalKeyboardKey.add) {
+      _activeEditor?.zoom(1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.minus) {
+      _activeEditor?.zoom(-1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.digit0) {
+      _activeEditor?.resetZoom();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -230,7 +326,7 @@ class _IdeShellState extends State<IdeShell> {
                             ],
                           ),
                         ),
-                        if (_inspectorVisible) _inspector(),
+                        if (_inspectorVisible) _inspector(ctrl),
                       ],
                     ),
                   ),
@@ -294,6 +390,12 @@ class _IdeShellState extends State<IdeShell> {
           menu('View', {
             'Command Palette  (Ctrl+Shift+P)': () => setState(() => ide.paletteOpen = true),
             'Quick Open  (Ctrl+P)': () => setState(() => ide.quickOpenOpen = true),
+            'Find  (Ctrl+F)': () => _activeEditor?.showFind(),
+            'Replace  (Ctrl+H)': () => _activeEditor?.showFind(replace: true),
+            'Go to Line  (Ctrl+G)': _goToLineFlow,
+            'Zoom In  (Ctrl+=)': () => _activeEditor?.zoom(1),
+            'Zoom Out  (Ctrl+-)': () => _activeEditor?.zoom(-1),
+            'Reset Zoom  (Ctrl+0)': () => _activeEditor?.resetZoom(),
             'Toggle Sidebar  (Ctrl+B)': () => setState(() => ide.sidebarVisible = !ide.sidebarVisible),
             'Toggle Panel  (Ctrl+J)': () => setState(() => ide.panelVisible = !ide.panelVisible),
             'Toggle Inspector': () => setState(() => _inspectorVisible = !_inspectorVisible),
@@ -382,6 +484,36 @@ class _IdeShellState extends State<IdeShell> {
               child: const SizedBox(
                 width: 52, height: 48,
                 child: Icon(Icons.swap_horiz, size: 22, color: Ide.faint),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Privacy Tools',
+            child: GestureDetector(
+              onTap: () => ide.openTab(const IdeTab.special('privacy')),
+              child: const SizedBox(
+                width: 52, height: 48,
+                child: Icon(Icons.shield_outlined, size: 22, color: Ide.faint),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'Documentation',
+            child: GestureDetector(
+              onTap: () => ide.openTab(const IdeTab.special('docs')),
+              child: const SizedBox(
+                width: 52, height: 48,
+                child: Icon(Icons.menu_book_outlined, size: 22, color: Ide.faint),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'AI Assistant — connect Claude / Muse, or chat',
+            child: GestureDetector(
+              onTap: () => ide.openTab(const IdeTab.special('ai')),
+              child: const SizedBox(
+                width: 52, height: 48,
+                child: Icon(Icons.auto_awesome_outlined, size: 22, color: Ide.faint),
               ),
             ),
           ),
@@ -800,6 +932,11 @@ class _IdeShellState extends State<IdeShell> {
         'circle-manager' => const CircleManagerPage(),
         'dev-tools' => const DevToolsPage(),
         'chain-tools' => const ChainToolsTab(),
+        'privacy' => const PrivacyTab(),
+        'docs' => const DocsTab(),
+        'ai' => _bridge == null
+            ? Center(child: Text('Starting the Studio Bridge…', style: Ide.uiSize(13, color: Ide.faint)))
+            : AiTab(ide: ide, bridge: _bridge!, settings: _aiSettings!),
         'wallet' => const HomeTabScaffold(),
         _ => WelcomeTab(
             ide: ide,
@@ -810,7 +947,7 @@ class _IdeShellState extends State<IdeShell> {
       };
     }
     return CodeEditor(
-      key: ValueKey(tab.id),
+      key: _editorKeyFor(tab.id),
       controller: ide.editorFor(tab.id),
       onCursor: ide.setCursor,
     );
@@ -944,8 +1081,10 @@ class _IdeShellState extends State<IdeShell> {
 
   // ── inspector (secondary sidebar) ────────────────────────────────
 
-  Widget _inspector() {
+  Widget _inspector(WalletController ctrl) {
     final result = ide.compileResult;
+    final program = ide.loadedProgram;
+    final storage = program?['storage'];
     return Container(
       width: 264,
       decoration: const BoxDecoration(
@@ -960,6 +1099,86 @@ class _IdeShellState extends State<IdeShell> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(18, 2, 18, 16),
               children: [
+                Text('PROGRAM', style: Ide.uiSize(11, color: Ide.muted, weight: FontWeight.w600).copyWith(letterSpacing: 1)),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _programAddr,
+                  style: Ide.monoSize(11.5),
+                  decoration: InputDecoration(
+                    hintText: 'program address (oct…)',
+                    hintStyle: Ide.monoSize(11.5, color: Ide.faint),
+                    filled: true,
+                    fillColor: const Color(0xFF23232F),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(7), borderSide: BorderSide.none),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                    isCollapsed: true,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => ide.loadProgram(ctrl, _programAddr.text),
+                        child: const Text('Load'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: ide.verifying
+                            ? null
+                            : () => ide.verifyProgram(ctrl, _programAddr.text),
+                        child: Text(ide.verifying ? 'Verifying…' : 'Verify source'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (ide.verifyVerdict != null) ...[
+                  const SizedBox(height: 8),
+                  Text(ide.verifyVerdict!,
+                      style: Ide.uiSize(12,
+                          color: ide.verifyVerdict!.startsWith('✓')
+                              ? Ide.green
+                              : Ide.amber)),
+                ],
+                if (program != null) ...[
+                  const SizedBox(height: 10),
+                  if (storage is Map && storage.isNotEmpty) ...[
+                    Text('STORAGE', style: Ide.uiSize(11, color: Ide.muted, weight: FontWeight.w600).copyWith(letterSpacing: 1)),
+                    const SizedBox(height: 6),
+                    for (final k in (storage.keys.map((e) => '$e').toList()..sort()))
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: Text(k, style: Ide.monoSize(11, color: Ide.accent))),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${storage[k]}'.length > 60
+                                    ? '${'${storage[k]}'.substring(0, 60)}…'
+                                    : '${storage[k]}',
+                                style: Ide.monoSize(11, color: Ide.muted),
+                                textAlign: TextAlign.right,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                  ],
+                  Text('INFO', style: Ide.uiSize(11, color: Ide.muted, weight: FontWeight.w600).copyWith(letterSpacing: 1)),
+                  const SizedBox(height: 6),
+                  SelectableText(
+                    const JsonEncoder.withIndent('  ').convert(program),
+                    style: Ide.monoSize(10.5, color: Ide.muted),
+                  ),
+                  const SizedBox(height: 18),
+                ],
+                Text('LAST COMPILE', style: Ide.uiSize(11, color: Ide.muted, weight: FontWeight.w600).copyWith(letterSpacing: 1)),
+                const SizedBox(height: 8),
                 if (result == null)
                   Text('Compile a program to inspect its ABI, size and deploy payload here.',
                       style: Ide.uiSize(12.5, color: Ide.faint))

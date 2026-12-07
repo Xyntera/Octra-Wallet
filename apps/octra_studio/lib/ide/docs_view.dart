@@ -1,0 +1,181 @@
+import 'package:flutter/material.dart';
+
+import 'ide_theme.dart';
+
+/// Built-in documentation — the studio explains itself, offline.
+/// Pages are small structured blocks rendered natively.
+class DocsTab extends StatefulWidget {
+  const DocsTab({super.key});
+
+  @override
+  State<DocsTab> createState() => _DocsTabState();
+}
+
+typedef _Block = (String kind, String text);
+
+class _Page {
+  final String title;
+  final List<_Block> blocks;
+  const _Page(this.title, this.blocks);
+}
+
+const _pages = <_Page>[
+  _Page('Getting started', [
+    ('p', 'OctraStudio is the developer studio for the Octra Network. It shares one vault with Octra Wallet on this machine — same wallets, same passcode, same networks. Keys never leave the device.'),
+    ('h', 'Your first program'),
+    ('li', 'Open the Explorer (first icon in the activity bar) and load a template — "token" is a complete example.'),
+    ('li', 'Press Compile in the Contracts view. The node itself compiles your AML and returns bytecode, an ABI and a deploy payload.'),
+    ('li', 'Press Deploy, confirm the fee and network, and the program is on-chain. Its address appears in the Contracts view.'),
+    ('li', 'Save the project with Ctrl+S — projects live as JSON in ~/OctraStudioProjects.'),
+    ('h', 'Networks'),
+    ('p', 'The status bar (bottom) shows the active network. Click it to switch between mainnet and devnet. Build on devnet first: it runs the current node generation and private transfers are active there.'),
+  ]),
+  _Page('AML & programs', [
+    ('p', 'Octra programs are written in AML and compiled by the node — there is no local toolchain. Compilation uses the same RPCs as the official web IDE (octra_compileAml for one file, octra_compileAmlMulti for projects).'),
+    ('h', 'Project shape'),
+    ('code', 'Program Token {\n  state { total_supply: u64, balances: map<address, u64> }\n  constructor(supply: u64) { ... }\n  pub fn transfer(to: address, amt: u64) { ... }\n}'),
+    ('li', 'The file marked "main" is the project entry point; multi-file projects compile together.'),
+    ('li', 'Constructor params are passed as JSON in the Contracts view at deploy time.'),
+    ('li', 'Deploy fee: 200,000 ou base + 1,000 ou per KiB of deploy payload (the node minimum applies when it is a sanctioned multiple).'),
+    ('h', 'Verify your source'),
+    ('p', 'Load a deployed program in the Inspector (right side) and press Verify: the studio compiles your current project and compares its code with what is deployed. A match means anyone can trust that the published source is the running program.'),
+    ('h', 'Templates'),
+    ('p', 'Six official templates are bundled: token (with its IOCS01 interface), vault, escrow, multisig, amm and empty. Load one from the Explorer or the Welcome tab.'),
+  ]),
+  _Page('Circles', [
+    ('p', 'Circles are Octra\'s app spaces — web apps and programs published under an oct:// address, opened in the built-in circle browser.'),
+    ('h', 'Create & publish'),
+    ('li', 'Circle Studio creates a circle (public or sealed) and publishes its files in one flow, chunking large files automatically.'),
+    ('li', 'Every publish starts with an itemized dry-run: per-file fees, chunk counts and the total, before anything is signed.'),
+    ('li', 'Circle Manager keeps working on circles that already exist — fetch, preview and replace assets, binary files included.'),
+    ('h', 'Sealed circles'),
+    ('p', 'Sealed files are encrypted on this device (AES-256-GCM under a passphrase-derived key, the OCRS1 envelope) before they are published. Readers decrypt locally with the passphrase — the node only ever stores ciphertext.'),
+    ('h', 'Inside a circle'),
+    ('p', 'Circle apps talk to the wallet through a bridge (program calls are confirmed natively before signing). The browser is available on desktop and in the mobile wallet.'),
+  ]),
+  _Page('Privacy & PVAC', [
+    ('p', 'PVAC is Octra\'s privacy system: encrypt your public balance into a private one, decrypt it back, and send stealth transfers that only the recipient can discover and claim. All proving runs natively on this device.'),
+    ('h', 'Two key profiles'),
+    ('p', 'Mainnet and devnet currently run different node generations and expect different PVAC key formats (legacy on mainnet, extended on devnet). The studio routes every privacy operation to the right profile automatically — the status bar shows which is active.'),
+    ('h', 'Registering on devnet'),
+    ('p', 'Devnet registration is a key_switch transaction (the canonical flow the v3 node requires). The wallet handles it when you set up privacy on devnet; accounts that need a cipher-proof migration are told plainly instead of failing.'),
+    ('h', 'Fees'),
+    ('p', 'Privacy fees are dynamic — the app reads the node\'s recommended fee at the time of the operation (encrypt/decrypt are around 1 OCT; transfers are far cheaper).'),
+  ]),
+  _Page('Bridge & swap', [
+    ('h', 'Bridge — OCT → wOCT'),
+    ('li', 'In Chain Tools, choose "Bridge →", enter the Ethereum recipient and amount, and lock the OCT on Octra.'),
+    ('li', 'When the entry shows "claimable", claim the wOCT in your Ethereum wallet — the mint happens there.'),
+    ('h', 'Bridge back — wOCT → OCT'),
+    ('li', 'Choose "← Bridge back". The studio builds the exact Ethereum calldata for the two steps: approve the bridge to spend your wOCT, then burn it naming your Octra address.'),
+    ('li', 'Send both from your Ethereum wallet, paste the burn tx hash into step 3, and the studio verifies the burn on Ethereum and watches for the unlock — it lands automatically in about two minutes.'),
+    ('h', 'Swap'),
+    ('p', 'The swap is a devnet demo pool (OCT ⇄ tUSD) — switch to devnet in the status bar to use it.'),
+  ]),
+  _Page('AI & extensions', [
+    ('p', 'OctraStudio is built to be driven by AI. Two ways in:'),
+    ('h', 'Studio Bridge (any AI, local)'),
+    ('p', 'The AI view starts a small loopback API on this machine (127.0.0.1, token-protected). Any assistant that can make HTTP calls — Claude, Muse, or your own scripts — can read the open project, write files and trigger compiles through it. Deploying is never exposed: a human always confirms a deploy.'),
+    ('code', 'GET  /status          app, network, wallet\nGET  /project         name, main file, all sources\nPOST /project/file    {path, content} — create or replace a file\nPOST /project/compile compile through the node\nGET  /project/output  compile problems + logs'),
+    ('p', 'Header: X-Studio-Token: <token from the AI view>. The AI view also has a "Copy connection prompt" button — paste it into your assistant and it knows the whole protocol.'),
+    ('h', 'Built-in AI chat'),
+    ('p', 'The AI view also has a chat that talks to a model provider you configure (Anthropic, or any OpenAI-compatible endpoint). It sees your project files, answers with code blocks marked per file, and applies them to the project when you approve — then you compile and deploy as usual. Your API key stays on this machine.'),
+  ]),
+  _Page('Keyboard shortcuts', [
+    ('code', 'Ctrl+Shift+P   Command palette\nCtrl+P         Quick open (files & tabs)\nCtrl+B         Toggle sidebar\nCtrl+J         Toggle panel\nCtrl+S         Save project\nCtrl+F         Find in file\nCtrl+H         Replace\nCtrl+G         Go to line\nCtrl+= / Ctrl+-  Editor zoom\nCtrl+0         Reset zoom\nTab / Shift+Tab  Indent / dedent\nEnter          Auto-indent (extra after {)\n( { [ "        Auto-close pairs'),
+    ('p', 'On macOS, Cmd works wherever Ctrl does.'),
+  ]),
+];
+
+class _DocsTabState extends State<DocsTab> {
+  int _page = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final page = _pages[_page];
+    return Container(
+      color: Ide.bg,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            width: 220,
+            decoration: const BoxDecoration(
+              border: Border(right: BorderSide(color: Ide.lineSoft)),
+            ),
+            child: ListView(
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
+              children: [
+                for (var i = 0; i < _pages.length; i++)
+                  ListTile(
+                    dense: true,
+                    selected: i == _page,
+                    selectedTileColor: Ide.selection,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(7)),
+                    title: Text(_pages[i].title, style: Ide.uiSize(13)),
+                    onTap: () => setState(() => _page = i),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(44, 34, 60, 44),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(page.title,
+                      style: Ide.uiSize(26, color: Colors.white, weight: FontWeight.w700)),
+                  const SizedBox(height: 18),
+                  for (final b in page.blocks) _block(b),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _block(_Block b) {
+    switch (b.$1) {
+      case 'h':
+        return Padding(
+          padding: const EdgeInsets.only(top: 20, bottom: 8),
+          child: Text(b.$2,
+              style: Ide.uiSize(16, color: Colors.white, weight: FontWeight.w600)),
+        );
+      case 'code':
+        return Container(
+          width: double.infinity,
+          margin: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1B1B26),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: Ide.lineSoft),
+          ),
+          child: SelectableText(b.$2, style: Ide.monoSize(12, color: Ide.muted)),
+        );
+      case 'li':
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 7, left: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('•  ', style: Ide.uiSize(13.5, color: Ide.accent)),
+              Expanded(
+                child: Text(b.$2, style: Ide.uiSize(13.5, color: Ide.muted)),
+              ),
+            ],
+          ),
+        );
+      default:
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text(b.$2, style: Ide.uiSize(13.5, color: Ide.muted)),
+        );
+    }
+  }
+}

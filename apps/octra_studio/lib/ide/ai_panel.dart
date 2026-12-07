@@ -298,6 +298,78 @@ class _AiTabState extends State<AiTab> {
             'always stays a human click.',
             style: Ide.uiSize(12, color: Ide.faint),
           ),
+          const Divider(height: 28, color: Ide.lineSoft),
+          Text('Connect Muse from your chat',
+              style: Ide.uiSize(14, color: Colors.white, weight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          Text(
+            'Let the Muse in your chat reach this studio over your '
+            'Tailscale network, so you can say "build it in the studio" '
+            'there and watch it happen here.',
+            style: Ide.uiSize(12, color: Ide.faint),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Switch(
+                value: settings.bridgeRemote,
+                activeThumbColor: Ide.accent,
+                onChanged: (v) async {
+                  settings.bridgeRemote = v;
+                  await settings.save();
+                  await bridge.setRemote(v);
+                  if (mounted) setState(() {});
+                },
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  settings.bridgeRemote
+                      ? 'Muse connection ON — the bridge is reachable on your tailnet'
+                      : 'Muse connection off (loopback only)',
+                  style: Ide.uiSize(12.5, color: Ide.muted),
+                ),
+              ),
+            ],
+          ),
+          if (settings.bridgeRemote)
+            FutureBuilder<List<(String, String)>>(
+              future: bridge.addresses(),
+              builder: (context, snap) {
+                final addrs = snap.data ?? const <(String, String)>[];
+                final tailnet =
+                    addrs.where((a) => a.$1 == 'Tailscale').toList();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final a in addrs)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: SelectableText('${a.$1}  ·  ${a.$2}',
+                            style: Ide.monoSize(12,
+                                color: a.$1 == 'Tailscale'
+                                    ? Ide.text
+                                    : Ide.faint)),
+                      ),
+                    if (tailnet.isEmpty)
+                      Text(
+                        'No Tailscale address found — is Tailscale running on this PC?',
+                        style: Ide.uiSize(12, color: Ide.amber),
+                      ),
+                    const SizedBox(height: 10),
+                    FilledButton.icon(
+                      onPressed: tailnet.isEmpty
+                          ? null
+                          : () => Clipboard.setData(ClipboardData(
+                              text: bridge.connectionPromptFor(tailnet.first.$2))),
+                      icon: const Icon(Icons.copy, size: 14),
+                      label: const Text('Copy details for Muse'),
+                      style: FilledButton.styleFrom(backgroundColor: Ide.violet),
+                    ),
+                  ],
+                );
+              },
+            ),
         ],
       ),
     );

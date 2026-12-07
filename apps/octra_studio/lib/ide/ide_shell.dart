@@ -57,6 +57,7 @@ class _IdeShellState extends State<IdeShell> {
         ctrlOf: () => context.read<WalletController>(),
         settings: s,
       );
+      _bridge!.remote = s.bridgeRemote;
       await _bridge!.start();
       if (mounted) setState(() {});
     });

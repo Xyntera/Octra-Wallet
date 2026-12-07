@@ -80,6 +80,8 @@ const _pages = <_Page>[
     ('p', 'Header: X-Studio-Token: <token from the AI view>. The AI view also has a "Copy connection prompt" button — paste it into your assistant and it knows the whole protocol.'),
     ('h', 'Built-in AI chat'),
     ('p', 'The AI view also has a chat that talks to a model provider you configure (Anthropic, or any OpenAI-compatible endpoint). It sees your project files, answers with code blocks marked per file, and applies them to the project when you approve — then you compile and deploy as usual. Your API key stays on this machine.'),
+    ('h', 'Connect Muse from your chat'),
+    ('p', 'Turn on "Muse connection" in the AI view and the bridge also listens on your Tailscale network (the token is still required). Your Muse joins the tailnet as the device "muse"; approve it once in Tailscale, copy the details for Muse from the AI view, and paste them into your Muse chat — from then on you can ask Muse to build in the studio right from the chat, and watch the files and compiles happen live. Turn the switch off and the bridge is loopback-only again.'),
   ]),
   _Page('Keyboard shortcuts', [
     ('code', 'Ctrl+Shift+P   Command palette\nCtrl+P         Quick open (files & tabs)\nCtrl+B         Toggle sidebar\nCtrl+J         Toggle panel\nCtrl+S         Save project\nCtrl+F         Find in file\nCtrl+H         Replace\nCtrl+G         Go to line\nCtrl+= / Ctrl+-  Editor zoom\nCtrl+0         Reset zoom\nTab / Shift+Tab  Indent / dedent\nEnter          Auto-indent (extra after {)\n( { [ "        Auto-close pairs'),

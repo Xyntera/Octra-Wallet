@@ -26,6 +26,11 @@ class StudioBridge {
   HttpServer? _server;
   int port = 49321;
 
+  /// Remote mode: listen on all interfaces (not just loopback) so
+  /// Muse can reach the studio over the owner's Tailscale
+  /// network. The token is still required on every request.
+  bool remote = false;
+
   StudioBridge({required this.ide, required this.ctrlOf, required this.settings});
 
   bool get running => _server != null;
@@ -33,12 +38,15 @@ class StudioBridge {
 
   Future<bool> start() async {
     if (running) return true;
+    final address =
+        remote ? InternetAddress.anyIPv4 : InternetAddress.loopbackIPv4;
     for (var p = 49321; p < 49327; p++) {
       try {
-        _server = await HttpServer.bind(InternetAddress.loopbackIPv4, p);
+        _server = await HttpServer.bind(address, p);
         port = p;
         _server!.listen(_handle);
-        ide.log('AI', 'Studio Bridge listening on $baseUrl');
+        ide.log('AI',
+            'Studio Bridge listening on $baseUrl${remote ? ' (remote/Tailscale mode)' : ''}');
         return true;
       } catch (_) {
         continue;
@@ -46,6 +54,36 @@ class StudioBridge {
     }
     ide.log('AI', 'Studio Bridge could not bind a port (49321–49326 busy).');
     return false;
+  }
+
+  /// Switch between loopback-only and Tailscale-reachable,
+  /// restarting the listener. Persists via the caller's settings.
+  Future<void> setRemote(bool value) async {
+    if (value == remote && running) return;
+    remote = value;
+    await restart();
+  }
+
+  /// This machine's reachable addresses for the bridge, labelled:
+  /// the 100.64–100.127 range is Tailscale.
+  Future<List<(String, String)>> addresses() async {
+    final out = <(String, String)>[];
+    try {
+      final ifaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+      for (final iface in ifaces) {
+        for (final a in iface.addresses) {
+          if (a.isLoopback) continue;
+          final ip = a.address;
+          final parts = ip.split('.').map(int.tryParse).toList();
+          final isTailnet = parts.length == 4 &&
+              parts[0] == 100 &&
+              (parts[1] ?? 0) >= 64 &&
+              (parts[1] ?? 0) <= 127;
+          out.add((isTailnet ? 'Tailscale' : 'LAN', 'http://$ip:$port'));
+        }
+      }
+    } catch (_) {}
+    return out;
   }
 
   Future<void> stop() async {
@@ -139,9 +177,11 @@ class StudioBridge {
 
   /// The ready-to-paste briefing that teaches an external AI the
   /// whole protocol — the "connect Claude / Muse" flow.
-  String connectionPrompt() {
+  String connectionPrompt() => connectionPromptFor(baseUrl);
+
+  String connectionPromptFor(String base) {
     return '''
-You are connected to OctraStudio, the Octra Network developer studio running on my machine. You can read and write the open AML project and compile it through the node. Base URL: $baseUrl — send header "X-Studio-Token: ${settings.bridgeToken}" on every request.
+You are connected to OctraStudio, the Octra Network developer studio running on my machine. You can read and write the open AML project and compile it through the node. Base URL: $base — send header "X-Studio-Token: ${settings.bridgeToken}" on every request.
 
 Endpoints:
 - GET  /status — app, network, wallet, project, file list

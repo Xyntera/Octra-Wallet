@@ -11,6 +11,7 @@ class AiSettings {
   String model;
   String endpoint; // OpenAI-compatible base URL
   String bridgeToken;
+  bool bridgeRemote; // reachable over Tailscale for Muse
 
   AiSettings({
     this.provider = 'anthropic',
@@ -18,6 +19,7 @@ class AiSettings {
     this.model = 'claude-sonnet-4-5',
     this.endpoint = 'https://api.openai.com/v1',
     this.bridgeToken = '',
+    this.bridgeRemote = false,
   });
 
   static File get _file {
@@ -43,6 +45,7 @@ class AiSettings {
           model: j['model']?.toString() ?? 'claude-sonnet-4-5',
           endpoint: j['endpoint']?.toString() ?? 'https://api.openai.com/v1',
           bridgeToken: j['bridgeToken']?.toString() ?? '',
+          bridgeRemote: j['bridgeRemote'] == true,
         );
         if (s.bridgeToken.isEmpty) {
           s.bridgeToken = _newToken();
@@ -64,6 +67,7 @@ class AiSettings {
         'model': model,
         'endpoint': endpoint,
         'bridgeToken': bridgeToken,
+        'bridgeRemote': bridgeRemote,
       }));
     } catch (_) {}
   }

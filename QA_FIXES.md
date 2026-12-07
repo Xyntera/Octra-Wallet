@@ -669,3 +669,25 @@ approval gates and trust modes, and the Tailscale Muse
 connection. Wallet 1.5.0-beta.2+15, Studio 1.1.0-beta+2.
 Verified by flutter analyze on both packages; the release run is
 the full-build check.
+
+## 17. The grey-box editor (2026-12-07, v1.5.0-beta.3)
+
+Reported live from the beta.2 build: the code editor and the
+AI settings form rendered as solid grey boxes and took no
+input. Root cause proven by a widget test in the app's real
+context: the app root is a CupertinoApp, which provides no
+MaterialLocalizations, so every Material TextField threw
+while building ("No MaterialLocalizations found") and release
+builds draw a thrown subtree as a grey box. Fix:
+flutter_localizations delegates on the CupertinoApp, an
+IdeMaterialRoot (dark Material theme + Material ancestor +
+ScaffoldMessenger) wrapping the IDE shell, and an explicitly
+unfilled editor field. Regression tests
+(test/material_root_test.dart) pump the editor and a
+settings-style form in the exact production context. The same
+release carries the 31-tool agent (section 16's follow-up:
+circles end to end). Also diagnosed live the same day: the
+devnet gateway devnet.octrascan.io returns 502 — compiles
+fail with "node unavailable" until the endpoint is switched
+to a peer in Developer Tools → Node (78.47.214.204 verified
+compiling through the node).

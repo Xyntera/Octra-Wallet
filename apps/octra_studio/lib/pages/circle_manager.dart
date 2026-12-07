@@ -2,19 +2,23 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 import 'package:ouqro_wallet/ui/circle_browser.dart';
 import 'package:ouqro_wallet/wallet.dart';
+
+import '../ide/ide_theme.dart';
 
 /// Circle Manager: work with circles that already exist — load
 /// their identity and object refs, fetch and preview assets, and
 /// replace assets (text or binary files) with an itemized
 /// dry-run before anything is signed. This is the management
 /// half that Circle Studio (create + publish) doesn't cover.
+///
+/// Presentation speaks the workbench's IDE language (Ide palette,
+/// cards, filled Material fields) like the Wallet and Privacy
+/// tabs; the controller calls are the wallet core's.
 class CircleManagerPage extends StatefulWidget {
   const CircleManagerPage({super.key});
 
@@ -153,10 +157,17 @@ class _CircleManagerPageState extends State<CircleManagerPage> {
         (chunks > 1
             ? WalletController.circleAssetFeeOu(200) * chunks
             : 0);
-    final confirmed = await showCupertinoDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Replace asset? (dry run)'),
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Ide.side,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: Ide.lineSoft),
+        ),
+        title: Text('Replace asset? (dry run)',
+            style: Ide.uiSize(16,
+                color: Colors.white, weight: FontWeight.w700)),
         content: Text(
             'Circle: $id\n'
             'Path: $path\n'
@@ -164,16 +175,17 @@ class _CircleManagerPageState extends State<CircleManagerPage> {
             '${chunks > 1 ? ' ($chunks chunks + manifest)' : ''}\n'
             'Mode: ${_sealed ? 'sealed (encrypted on-device)' : 'public'}\n'
             'Estimated fees: ~$fee ou\n'
-            'Network: ${_ctrl.isDevnetSync ? 'devnet' : 'mainnet'}'),
+            'Network: ${_ctrl.isDevnetSync ? 'devnet' : 'mainnet'}',
+            style: Ide.monoSize(12, color: Ide.muted)),
         actions: [
-          CupertinoDialogAction(
-            child: const Text('Cancel'),
+          TextButton(
             onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
           ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            child: const Text('Publish'),
+          FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: Ide.accent),
+            child: const Text('Publish'),
           ),
         ],
       ),
@@ -208,144 +220,226 @@ class _CircleManagerPageState extends State<CircleManagerPage> {
     }
   }
 
-  Widget _field(TextEditingController controller, String placeholder,
+  InputDecoration _field(String hint) => InputDecoration(
+        hintText: hint,
+        hintStyle: Ide.uiSize(13, color: Ide.faint),
+        filled: true,
+        fillColor: const Color(0xFF23232F),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(9),
+            borderSide: BorderSide.none),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        isCollapsed: true,
+      );
+
+  Widget _fieldWidget(TextEditingController controller, String hint,
       {int maxLines = 1, bool mono = false, bool obscure = false}) {
-    return CupertinoTextField(
+    return TextField(
       controller: controller,
       maxLines: maxLines,
       obscureText: obscure,
-      placeholder: placeholder,
-      placeholderStyle: GoogleFonts.outfit(color: Colors.white30, fontSize: 13),
-      style: mono
-          ? GoogleFonts.robotoMono(color: Colors.white, fontSize: 12.5)
-          : GoogleFonts.outfit(color: Colors.white, fontSize: 13.5),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
-      ),
+      style: mono ? Ide.monoSize(12.5) : Ide.uiSize(13.5),
+      decoration: _field(hint),
     );
   }
 
-  Widget _button(String label, VoidCallback? onPressed,
-      {bool primary = false}) {
-    return CupertinoButton(
-      color: primary ? CupertinoColors.systemBlue : null,
-      borderRadius: BorderRadius.circular(10),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      onPressed: onPressed,
-      child: Text(label,
-          style: GoogleFonts.outfit(
-              color: Colors.white,
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600)),
+  Widget _card({
+    required IconData icon,
+    required Color iconBg,
+    required String title,
+    required Widget child,
+  }) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(22, 20, 22, 22),
+      decoration: BoxDecoration(
+        color: Ide.side,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Ide.lineSoft),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                    color: iconBg, borderRadius: BorderRadius.circular(10)),
+                child: Icon(icon, size: 19, color: Colors.white),
+              ),
+              const SizedBox(width: 12),
+              Text(title,
+                  style: Ide.uiSize(17,
+                      color: Colors.white, weight: FontWeight.w700)),
+            ],
+          ),
+          const SizedBox(height: 14),
+          child,
+        ],
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final info = _info;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(22, 18, 22, 30),
-      children: [
-        Text('Circle Manager',
-            style: GoogleFonts.outfit(
-                color: Colors.white,
-                fontSize: 22,
-                fontWeight: FontWeight.w700)),
-        const SizedBox(height: 4),
-        Text(
-          'Open circles that already exist, inspect their assets, '
-          'and replace them — with the fees itemized before you sign.',
-          style: GoogleFonts.outfit(color: Colors.white38, fontSize: 13),
-        ),
-        const SizedBox(height: 14),
-        Row(
+    return Container(
+      color: Ide.bg,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(40, 30, 40, 36),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: _field(_circleId, 'Circle id (oct…)')),
-            const SizedBox(width: 10),
-            _button('Load', _busy ? null : _load, primary: true),
-          ],
-        ),
-        if (info != null) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.05),
-              borderRadius: BorderRadius.circular(12),
+            Text('Circle Manager',
+                style: Ide.uiSize(26,
+                    color: Colors.white, weight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(
+              'Open circles that already exist, inspect their assets, '
+              'and replace them — with the fees itemized before you sign.',
+              style: Ide.uiSize(13.5, color: Ide.muted),
             ),
-            child: SelectableText(
-              const JsonEncoder.withIndent('  ').convert(info),
-              style: GoogleFonts.robotoMono(
-                  color: Colors.white.withValues(alpha: 0.85),
-                  fontSize: 11.5),
-            ),
-          ),
-          if (_refs.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text('Object refs: ${_refs.join(', ')}',
-                style: GoogleFonts.outfit(
-                    color: Colors.white38, fontSize: 12)),
-          ],
-        ],
-        const SizedBox(height: 18),
-        _field(_path, 'Asset path (e.g. /index.html)'),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(child: _field(_contentType, 'Content type')),
-            const SizedBox(width: 10),
-            Expanded(
-                child: _field(_passphrase, 'Sealed passphrase (if sealed)',
-                    obscure: true)),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          children: [
-            _button('Fetch asset', _busy ? null : _fetchAsset),
-            _button('Pick a file…', _busy ? null : _pickFile),
-            _button('Replace asset', _busy ? null : _replace,
-                primary: true),
-            _button('Open in Circle Browser', () {
-              final id = _circleId.text.trim();
-              if (id.isEmpty) {
-                _say('Enter a circle id first');
-                return;
-              }
-              Navigator.of(context).push(
-                CupertinoPageRoute(
-                  builder: (_) => CircleBrowserPage(
-                    controller: _ctrl,
-                    circleId: id,
-                    initialPath: _path.text.trim(),
-                    sealedMode: _sealed,
-                    passphrase: _passphrase.text,
+            const SizedBox(height: 24),
+            _card(
+              icon: Icons.circle_outlined,
+              iconBg: Ide.accent,
+              title: 'Open a circle',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                          child: _fieldWidget(_circleId, 'Circle id (oct…)',
+                              mono: true)),
+                      const SizedBox(width: 10),
+                      FilledButton(
+                        onPressed: _busy ? null : _load,
+                        style: FilledButton.styleFrom(
+                            backgroundColor: Ide.accent,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 18, vertical: 11)),
+                        child: const Text('Load'),
+                      ),
+                    ],
                   ),
-                ),
-              );
-            }),
+                  if (info != null) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF14141B),
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(color: Ide.lineSoft),
+                      ),
+                      child: SelectableText(
+                        const JsonEncoder.withIndent('  ').convert(info),
+                        style: Ide.monoSize(11.5),
+                      ),
+                    ),
+                    if (_refs.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text('Object refs: ${_refs.join(', ')}',
+                          style: Ide.uiSize(12, color: Ide.faint)),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            _card(
+              icon: Icons.description_outlined,
+              iconBg: Ide.violet,
+              title: 'Asset',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _fieldWidget(_path, 'Asset path (e.g. /index.html)'),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(child: _fieldWidget(_contentType, 'Content type')),
+                      const SizedBox(width: 10),
+                      Expanded(
+                          child: _fieldWidget(
+                              _passphrase, 'Sealed passphrase (if sealed)',
+                              obscure: true)),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton(
+                        onPressed: _busy ? null : _fetchAsset,
+                        style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 11)),
+                        child: const Text('Fetch asset'),
+                      ),
+                      OutlinedButton(
+                        onPressed: _busy ? null : _pickFile,
+                        style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 11)),
+                        child: const Text('Pick a file…'),
+                      ),
+                      FilledButton(
+                        onPressed: _busy ? null : _replace,
+                        style: FilledButton.styleFrom(
+                            backgroundColor: Ide.accent,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 11)),
+                        child: const Text('Replace asset'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () {
+                          final id = _circleId.text.trim();
+                          if (id.isEmpty) {
+                            _say('Enter a circle id first');
+                            return;
+                          }
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => CircleBrowserPage(
+                                controller: _ctrl,
+                                circleId: id,
+                                initialPath: _path.text.trim(),
+                                sealedMode: _sealed,
+                                passphrase: _passphrase.text,
+                              ),
+                            ),
+                          );
+                        },
+                        style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 11)),
+                        child: const Text('Open in Circle Browser'),
+                      ),
+                    ],
+                  ),
+                  if (_pickedName != null) ...[
+                    const SizedBox(height: 10),
+                    Text('Binary payload ready: $_pickedName',
+                        style: Ide.uiSize(13, color: Ide.muted)),
+                  ],
+                  const SizedBox(height: 12),
+                  _fieldWidget(_editor, 'Asset content (text)',
+                      maxLines: 12, mono: true),
+                ],
+              ),
+            ),
+            if (_log.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Text(_log, style: Ide.uiSize(13, color: Ide.muted)),
+            ],
           ],
         ),
-        if (_pickedName != null) ...[
-          const SizedBox(height: 10),
-          Text('Binary payload ready: $_pickedName',
-              style: GoogleFonts.outfit(
-                  color: Colors.white70, fontSize: 13)),
-        ],
-        const SizedBox(height: 12),
-        _field(_editor, 'Asset content (text)', maxLines: 12, mono: true),
-        if (_log.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Text(_log,
-              style:
-                  GoogleFonts.outfit(color: Colors.white70, fontSize: 13)),
-        ],
-      ],
+      ),
     );
   }
 }

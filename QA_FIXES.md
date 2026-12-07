@@ -654,3 +654,18 @@ machines / member ops), iOS release, system push notifications
 (in-app alerts instead), per-token prices (no price source
 exists on Octra today), and a public devnet faucet link (none
 exists).
+
+## 16. The studio completion + agent layer (2026-12-07, v1.5.0-beta.2)
+
+OctraStudio completed on the beta branch: VS Code-style workbench
+(simplified per the design direction — Inspector hidden until
+compile), editor upgrades (find/replace, go-to-line, zoom, Tab
+indent, auto-indent, bracket pairs), Chain Tools with bridge in
+both directions (bridge-back calldata + burn tracking in the
+wallet core), Privacy and Documentation tabs, program verify +
+storage in the Inspector, and the AI layer: Studio Bridge API,
+built-in chat with agent mode, the 22-tool agent engine with
+approval gates and trust modes, and the Tailscale Muse
+connection. Wallet 1.5.0-beta.2+15, Studio 1.1.0-beta+2.
+Verified by flutter analyze on both packages; the release run is
+the full-build check.

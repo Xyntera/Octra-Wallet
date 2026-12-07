@@ -2,7 +2,7 @@ name: ouqro_wallet
 description: Octra Wallet - Flutter client with a native PVAC wallet-core bridge
 publish_to: "none"
 
-version: 1.5.0-beta.3+16
+version: 1.5.0-beta.4+17
 
 environment:
   sdk: ">=3.0.0 <4.0.0"

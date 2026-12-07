@@ -698,3 +698,17 @@ which is read-only. The circle browser now creates its
 WebView2 environment once with a per-user data folder under
 LOCALAPPDATA\OctraWallet\WebView2 (lib/ui/circle_browser.dart;
 other platforms keep the plugin default).
+
+## 18. The UI consistency pass (2026-12-07, v1.5.0-beta.4)
+
+Reported from the live beta: the Studio's Wallet tab (and, on
+audit, Developer Tools, Circle Studio and Circle Manager)
+were the phone wallet's Cupertino/Brand pages embedded in the
+desktop workbench — "shitty UI, not matching". All four are
+now native IDE surfaces with feature parity: Wallet tab
+(cb37b7b4), Circle Manager restyled in place (3f4fbb7c),
+DevToolsTab + CircleStudioTab (0b1f0dc9; Circle Studio also
+gained binary file picking with correct content types). The
+wallet-package pages remain for the mobile app. The vault
+lock/setup flow before the IDE loads stays wallet-styled by
+design (shared vault).

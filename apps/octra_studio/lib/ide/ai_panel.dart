@@ -42,6 +42,9 @@ class _AiTabState extends State<AiTab> {
   final List<_ChatMsg> _chat = [];
   bool _sending = false;
   String? _chatError;
+  bool _agentMode = true;
+  String? _agentStatus;
+  WalletController? _ctrl;
 
   IdeController get ide => widget.ide;
   AiSettings get settings => widget.settings;
@@ -117,28 +120,16 @@ class _AiTabState extends State<AiTab> {
     return out;
   }
 
-  Future<void> _send() async {
-    final prompt = _input.text.trim();
-    if (prompt.isEmpty || _sending) return;
-    if (settings.apiKey.isEmpty) {
-      setState(() => _chatError =
-          'Add your API key above first (stored only on this machine).');
-      return;
-    }
-    _input.clear();
-    setState(() {
-      _chat.add(_ChatMsg('user', prompt));
-      _sending = true;
-      _chatError = null;
-    });
+  /// One model call over the current chat history. Returns the
+  /// reply text; throws on provider errors.
+  Future<String> _askModel() async {
     const system = 'You are the AI inside OctraStudio, an IDE for Octra '
         'Network AML smart contracts. The node compiles AML; multi-file '
         'projects compile together. When you write or change code, output '
         'each complete file in its own fenced block whose info line is '
-        'file:<path> (for example ```file:main.aml). The user reviews and '
-        'applies the files, then compiles. Be concise.';
-    try {
-      final String reply;
+        'file:<path> (for example ```file:main.aml). Be concise.';
+    final String reply;
+    {
       if (settings.provider == 'anthropic') {
         final res = await http.post(
           Uri.parse('https://api.anthropic.com/v1/messages'),
@@ -192,18 +183,86 @@ class _AiTabState extends State<AiTab> {
         }
         reply = (j['choices'] as List).first['message']['content'] as String;
       }
-      if (!mounted) return;
-      setState(() => _chat.add(_ChatMsg('ai', reply, _parseFiles(reply))));
+    }
+    return reply;
+  }
+
+  Future<void> _send() async {
+    final prompt = _input.text.trim();
+    if (prompt.isEmpty || _sending) return;
+    if (settings.apiKey.isEmpty) {
+      setState(() => _chatError =
+          'Add your API key above first (stored only on this machine).');
+      return;
+    }
+    final ctrl = _ctrl;
+    if (ctrl == null) return;
+    _input.clear();
+    setState(() {
+      _chat.add(_ChatMsg('user', prompt));
+      _sending = true;
+      _chatError = null;
+    });
+    try {
+      var round = 0;
+      while (true) {
+        round++;
+        final reply = await _askModel();
+        if (!mounted) return;
+        final msg = _ChatMsg('ai', reply, _parseFiles(reply));
+        setState(() => _chat.add(msg));
+        // Agent loop: apply → compile → feed problems back → fix,
+        // until it builds clean (max 4 rounds). Deploy stays human.
+        if (!_agentMode || msg.files.isEmpty) break;
+        for (final f in msg.files) {
+          ide.applyAiFile(f.$1, f.$2);
+        }
+        setState(() {
+          msg.applied = true;
+          _agentStatus = 'Compiling…';
+        });
+        await ide.compile(ctrl);
+        if (!mounted) return;
+        final problems = ide.problems;
+        if (problems.isEmpty && ide.compileResult != null) {
+          setState(() => _chat.add(_ChatMsg(
+              'ai',
+              '✓ Compiled clean — ${ide.compileResult!['size'] ?? '?'} bytes, '
+              '${ide.compileResult!['instructions'] ?? '?'} instructions. '
+              'Ready for you to deploy from the Contracts view.')));
+          break;
+        }
+        if (round >= 4) {
+          setState(() => _chat.add(_ChatMsg(
+              'ai',
+              'Stopped after 4 rounds — the remaining problems are in the '
+              'Problems panel. Ask me to keep going if you want.')));
+          break;
+        }
+        setState(() {
+          _chat.add(_ChatMsg(
+              'user',
+              'Compile feedback — fix these problems with complete files:\n'
+              '${problems.isEmpty ? '(the compile returned no result)' : problems.join('\n')}'));
+          _agentStatus = 'Agent round ${round + 1} — fixing compile problems…';
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _chatError = '$e');
     } finally {
-      if (mounted) setState(() => _sending = false);
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _agentStatus = null;
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final ctrl = context.watch<WalletController>();
+    _ctrl = ctrl;
     final bridge = widget.bridge;
     return Container(
       color: Ide.bg,
@@ -447,7 +506,7 @@ class _AiTabState extends State<AiTab> {
   Widget _chatCard(WalletController ctrl) {
     return _card(
       'Chat — build from a prompt',
-      'The AI sees your open project. Code comes back as files you approve, then compile.',
+      'The AI sees your open project. In agent mode it writes, compiles and fixes until it builds.',
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -514,6 +573,27 @@ class _AiTabState extends State<AiTab> {
             Text(_chatError!, style: Ide.uiSize(12.5, color: Ide.red)),
             const SizedBox(height: 8),
           ],
+          Row(
+            children: [
+              Switch(
+                value: _agentMode,
+                activeThumbColor: Ide.accent,
+                onChanged: (v) => setState(() => _agentMode = v),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  _agentMode
+                      ? 'Agent mode — the AI applies its files, compiles, and fixes problems until it builds (max 4 rounds)'
+                      : 'Agent mode off — you review and apply each reply yourself',
+                  style: Ide.uiSize(12, color: Ide.muted),
+                ),
+              ),
+              if (_agentStatus != null)
+                Text(_agentStatus!, style: Ide.uiSize(12, color: Ide.amber)),
+            ],
+          ),
+          const SizedBox(height: 8),
           Row(
             children: [
               Expanded(

@@ -5,8 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'package:ouqro_wallet/rpc.dart';
-import 'package:ouqro_wallet/ui/circle_studio.dart';
-import 'package:ouqro_wallet/ui/dev_tools.dart';
 import 'package:ouqro_wallet/wallet.dart';
 
 import '../pages/circle_manager.dart';
@@ -14,7 +12,9 @@ import 'agent_tools.dart';
 import 'ai_panel.dart';
 import 'ai_settings.dart';
 import 'chain_tools.dart';
+import 'circle_studio_tab.dart';
 import 'code_editor.dart';
+import 'dev_tools_tab.dart';
 import 'docs_view.dart';
 import 'privacy_tab.dart';
 import 'studio_bridge.dart';
@@ -938,9 +938,9 @@ class _IdeShellState extends State<IdeShell> {
     final tab = ide.activeTab;
     if (tab.special) {
       return switch (tab.id) {
-        'circle-studio' => CircleStudioPage(controller: ctrl),
+        'circle-studio' => const CircleStudioTab(),
         'circle-manager' => const CircleManagerPage(),
-        'dev-tools' => const DevToolsPage(),
+        'dev-tools' => const DevToolsTab(),
         'chain-tools' => const ChainToolsTab(),
         'privacy' => const PrivacyTab(),
         'docs' => const DocsTab(),

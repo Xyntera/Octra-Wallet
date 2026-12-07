@@ -7,7 +7,6 @@ import 'package:provider/provider.dart';
 import 'package:ouqro_wallet/rpc.dart';
 import 'package:ouqro_wallet/ui/circle_studio.dart';
 import 'package:ouqro_wallet/ui/dev_tools.dart';
-import 'package:ouqro_wallet/ui/home.dart';
 import 'package:ouqro_wallet/wallet.dart';
 
 import '../pages/circle_manager.dart';
@@ -19,6 +18,7 @@ import 'code_editor.dart';
 import 'docs_view.dart';
 import 'privacy_tab.dart';
 import 'studio_bridge.dart';
+import 'wallet_tab.dart';
 import 'ide_state.dart';
 import 'ide_theme.dart';
 import 'palette.dart';
@@ -947,7 +947,7 @@ class _IdeShellState extends State<IdeShell> {
         'ai' => (_bridge == null || _engine == null)
             ? Center(child: Text('Starting the Studio Bridge…', style: Ide.uiSize(13, color: Ide.faint)))
             : AiTab(ide: ide, bridge: _bridge!, settings: _aiSettings!, engine: _engine!),
-        'wallet' => const HomeTabScaffold(),
+        'wallet' => const WalletTab(),
         _ => WelcomeTab(
             ide: ide,
             onOpenProject: _openProjectFlow,

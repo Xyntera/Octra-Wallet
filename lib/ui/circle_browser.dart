@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -46,12 +46,53 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
   late String _uri;
   Future<void> _confirmChain = Future.value();
 
+  // Windows WebView2 only: the shared environment with a writable
+  // per-user data folder (see _webViewEnvironment).
+  static Future<WebViewEnvironment?>? _envFuture;
+  WebViewEnvironment? _env;
+  bool _envReady = false;
+
   WalletController get _ctrl => widget.controller;
+
+  /// WebView2's default profile folder sits next to the executable
+  /// — inside Program Files for installed builds, which is
+  /// read-only, so Edge dies with "couldn't create the data
+  /// directory" the first time a circle opens on Windows. Create
+  /// the environment once with a data folder under LOCALAPPDATA.
+  /// Other platforms manage their own profile location and get
+  /// no explicit environment.
+  static Future<WebViewEnvironment?> _webViewEnvironment() {
+    if (!Platform.isWindows) return Future.value(null);
+    return _envFuture ??= () async {
+      try {
+        final local = Platform.environment['LOCALAPPDATA'];
+        final base = (local != null && local.isNotEmpty)
+            ? local
+            : (Platform.environment['APPDATA'] ??
+                Directory.systemTemp.path);
+        final dir = Directory('$base\\OctraWallet\\WebView2');
+        await dir.create(recursive: true);
+        return await WebViewEnvironment.create(
+          settings: WebViewEnvironmentSettings(userDataFolder: dir.path),
+        );
+      } catch (_) {
+        return null; // fall back to the plugin default
+      }
+    }();
+  }
 
   @override
   void initState() {
     super.initState();
     _uri = 'oct://${widget.circleId}${widget.initialPath}';
+    _webViewEnvironment().then((env) {
+      if (mounted) {
+        setState(() {
+          _env = env;
+          _envReady = true;
+        });
+      }
+    });
     _start();
   }
 
@@ -353,9 +394,13 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
         ),
       );
     }
+    if (!_envReady) {
+      return const Center(child: CupertinoActivityIndicator(radius: 12));
+    }
     return Stack(
       children: [
         InAppWebView(
+          webViewEnvironment: _env,
           initialUrlRequest: URLRequest(
             url: WebUri(
                 server.viewUrl(widget.circleId, path: widget.initialPath)),

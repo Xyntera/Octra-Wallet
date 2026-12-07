@@ -690,4 +690,11 @@ circles end to end). Also diagnosed live the same day: the
 devnet gateway devnet.octrascan.io returns 502 — compiles
 fail with "node unavailable" until the endpoint is switched
 to a peer in Developer Tools → Node (78.47.214.204 verified
-compiling through the node).
+compiling through the node). Second live bug fixed in the
+same release: opening a circle on Windows died with Edge's
+"couldn't create the data directory" — WebView2's default
+profile folder sits next to the exe, inside Program Files,
+which is read-only. The circle browser now creates its
+WebView2 environment once with a per-user data folder under
+LOCALAPPDATA\OctraWallet\WebView2 (lib/ui/circle_browser.dart;
+other platforms keep the plugin default).

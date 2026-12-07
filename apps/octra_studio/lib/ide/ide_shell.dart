@@ -11,6 +11,7 @@ import 'package:ouqro_wallet/ui/home.dart';
 import 'package:ouqro_wallet/wallet.dart';
 
 import '../pages/circle_manager.dart';
+import 'agent_tools.dart';
 import 'ai_panel.dart';
 import 'ai_settings.dart';
 import 'chain_tools.dart';
@@ -39,6 +40,7 @@ class _IdeShellState extends State<IdeShell> {
   final _programAddr = TextEditingController();
   AiSettings? _aiSettings;
   StudioBridge? _bridge;
+  AgentEngine? _engine;
   final _keys = FocusNode();
   final _editorKeys = <String, GlobalKey<CodeEditorState>>{};
   // Simple by default (the design direction): the inspector
@@ -52,11 +54,16 @@ class _IdeShellState extends State<IdeShell> {
     // scripts) can connect from the moment the studio opens.
     AiSettings.load().then((s) async {
       _aiSettings = s;
+      _engine = AgentEngine(
+        ide: ide,
+        ctrlOf: () => context.read<WalletController>(),
+      );
       _bridge = StudioBridge(
         ide: ide,
         ctrlOf: () => context.read<WalletController>(),
         settings: s,
       );
+      _bridge!.engine = _engine;
       _bridge!.remote = s.bridgeRemote;
       await _bridge!.start();
       if (mounted) setState(() {});
@@ -935,9 +942,9 @@ class _IdeShellState extends State<IdeShell> {
         'chain-tools' => const ChainToolsTab(),
         'privacy' => const PrivacyTab(),
         'docs' => const DocsTab(),
-        'ai' => _bridge == null
+        'ai' => (_bridge == null || _engine == null)
             ? Center(child: Text('Starting the Studio Bridge…', style: Ide.uiSize(13, color: Ide.faint)))
-            : AiTab(ide: ide, bridge: _bridge!, settings: _aiSettings!),
+            : AiTab(ide: ide, bridge: _bridge!, settings: _aiSettings!, engine: _engine!),
         'wallet' => const HomeTabScaffold(),
         _ => WelcomeTab(
             ide: ide,

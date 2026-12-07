@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:ouqro_wallet/wallet.dart';
 
+import 'agent_tools.dart';
 import 'ai_settings.dart';
 import 'ide_state.dart';
 
@@ -22,6 +23,10 @@ class StudioBridge {
   final IdeController ide;
   final WalletController Function() ctrlOf;
   final AiSettings settings;
+
+  /// The agent engine — external agents get the same tools and
+  /// the same approval gates as the built-in chat.
+  AgentEngine? engine;
 
   HttpServer? _server;
   int port = 49321;
@@ -167,6 +172,38 @@ class StudioBridge {
             'problems': ide.problems,
             'output': ide.output,
           });
+        case 'GET /agent/tools':
+          final eng = engine;
+          if (eng == null) {
+            _reply(req, 503, {'error': 'agent engine not ready'});
+            return;
+          }
+          _reply(req, 200, {
+            'tools': [
+              for (final t in eng.tools)
+                {
+                  'name': t.name,
+                  'description': t.description,
+                  'permission': t.permission.name,
+                  'input_schema': t.schema,
+                },
+            ],
+          });
+        case 'POST /agent/tool':
+          final eng2 = engine;
+          if (eng2 == null) {
+            _reply(req, 503, {'error': 'agent engine not ready'});
+            return;
+          }
+          final body = jsonDecode(await utf8.decoder.bind(req).join())
+              as Map<String, dynamic>;
+          final name = body['name']?.toString() ?? '';
+          final args =
+              (body['args'] as Map?)?.cast<String, dynamic>() ?? {};
+          // Approval-gated tools wait here until the user decides
+          // in the studio's AI view.
+          final result = await eng2.invoke(name, args, external: true);
+          _reply(req, 200, {'result': result});
         default:
           _reply(req, 404, {'error': 'unknown route'});
       }
@@ -189,7 +226,9 @@ Endpoints:
 - POST /project/file — JSON {path, content} creates or replaces a file and opens it
 - POST /project/compile — compiles through the Octra node; returns {ok, problems, result}
 - GET  /project/output — problems and output logs
+- GET  /agent/tools — the full agent tool catalog (project, compile, deploy, chain reads/writes, privacy, views)
+- POST /agent/tool — JSON {name, args} runs one tool and returns {result}
 
-Workflow: read the project first, write complete files (not diffs), then compile and fix every problem until ok is true. AML is Octra's contract language; the node compiles it (multi-file projects compile together, the main file is the entry point). You cannot deploy — when the code compiles, tell me and I will deploy from the studio UI myself.''';
+Workflow: read the project first, write complete files (not diffs), then compile and fix every problem until ok is true. AML is Octra's contract language; the node compiles it (multi-file projects compile together, the main file is the entry point). Tools marked "ask" (deploy, send, swap, bridge lock, privacy ops, network switch) pop an approval card in the studio and the request waits for my decision — a denial comes back as the tool result; never retry a denied action unchanged.''';
   }
 }

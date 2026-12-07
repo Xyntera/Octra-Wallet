@@ -134,6 +134,19 @@ class IdeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Delete a project file (agent tool; approval-gated there).
+  void deleteFile(String path) {
+    savedFiles.remove(path);
+    _editors.remove(path)?.dispose();
+    tabs.removeWhere((t) => !t.special && t.id == path);
+    if (!activeTab.special && activeTab.id == path) {
+      activeTab =
+          tabs.isNotEmpty ? tabs.last : const IdeTab.special('welcome');
+    }
+    log('AI', 'File deleted: $path');
+    notifyListeners();
+  }
+
   /// Write a file on behalf of an AI (Studio Bridge or the
   /// built-in chat): creates or replaces the file, refreshes its
   /// editor and opens it.

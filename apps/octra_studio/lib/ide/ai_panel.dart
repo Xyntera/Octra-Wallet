@@ -7,13 +7,14 @@ import 'package:provider/provider.dart';
 
 import 'package:ouqro_wallet/wallet.dart';
 
+import 'agent_tools.dart';
 import 'ai_settings.dart';
 import 'ide_state.dart';
 import 'ide_theme.dart';
 import 'studio_bridge.dart';
 
 class _ChatMsg {
-  final String role; // 'user' | 'ai'
+  final String role; // 'user' | 'ai' | 'tool' (activity line)
   final String text;
   final List<(String, String)> files; // proposed file writes
   bool applied = false;
@@ -28,7 +29,13 @@ class AiTab extends StatefulWidget {
   final IdeController ide;
   final StudioBridge bridge;
   final AiSettings settings;
-  const AiTab({super.key, required this.ide, required this.bridge, required this.settings});
+  final AgentEngine engine;
+  const AiTab(
+      {super.key,
+      required this.ide,
+      required this.bridge,
+      required this.settings,
+      required this.engine});
 
   @override
   State<AiTab> createState() => _AiTabState();
@@ -48,6 +55,7 @@ class _AiTabState extends State<AiTab> {
 
   IdeController get ide => widget.ide;
   AiSettings get settings => widget.settings;
+  AgentEngine get engine => widget.engine;
 
   @override
   void initState() {
@@ -120,6 +128,23 @@ class _AiTabState extends State<AiTab> {
     return out;
   }
 
+  /// Chat history for the providers: user/ai text only (tool
+  /// activity lines stay in the UI), consecutive same-role
+  /// messages merged.
+  List<Map<String, String>> _history() {
+    final out = <Map<String, String>>[];
+    for (final m in _chat) {
+      if (m.role != 'user' && m.role != 'ai') continue;
+      final role = m.role == 'user' ? 'user' : 'assistant';
+      if (out.isNotEmpty && out.last['role'] == role) {
+        out.last['content'] = '${out.last['content']}\n${m.text}';
+      } else {
+        out.add({'role': role, 'content': m.text});
+      }
+    }
+    return out;
+  }
+
   /// One model call over the current chat history. Returns the
   /// reply text; throws on provider errors.
   Future<String> _askModel() async {
@@ -142,13 +167,7 @@ class _AiTabState extends State<AiTab> {
             'model': settings.model,
             'max_tokens': 4096,
             'system': '$system\n\nCurrent project:\n${_projectContext()}',
-            'messages': [
-              for (final m in _chat)
-                {
-                  'role': m.role == 'user' ? 'user' : 'assistant',
-                  'content': m.text,
-                },
-            ],
+            'messages': _history(),
           }),
         );
         final j = jsonDecode(res.body) as Map<String, dynamic>;
@@ -172,8 +191,7 @@ class _AiTabState extends State<AiTab> {
             'model': settings.model,
             'messages': [
               {'role': 'system', 'content': '$system\n\nCurrent project:\n${_projectContext()}'},
-              for (final m in _chat)
-                {'role': m.role == 'user' ? 'user' : 'assistant', 'content': m.text},
+              ..._history(),
             ],
           }),
         );
@@ -195,8 +213,7 @@ class _AiTabState extends State<AiTab> {
           'Add your API key above first (stored only on this machine).');
       return;
     }
-    final ctrl = _ctrl;
-    if (ctrl == null) return;
+    if (_ctrl == null) return;
     _input.clear();
     setState(() {
       _chat.add(_ChatMsg('user', prompt));
@@ -204,48 +221,12 @@ class _AiTabState extends State<AiTab> {
       _chatError = null;
     });
     try {
-      var round = 0;
-      while (true) {
-        round++;
+      if (_agentMode) {
+        await _sendAgent();
+      } else {
         final reply = await _askModel();
         if (!mounted) return;
-        final msg = _ChatMsg('ai', reply, _parseFiles(reply));
-        setState(() => _chat.add(msg));
-        // Agent loop: apply → compile → feed problems back → fix,
-        // until it builds clean (max 4 rounds). Deploy stays human.
-        if (!_agentMode || msg.files.isEmpty) break;
-        for (final f in msg.files) {
-          ide.applyAiFile(f.$1, f.$2);
-        }
-        setState(() {
-          msg.applied = true;
-          _agentStatus = 'Compiling…';
-        });
-        await ide.compile(ctrl);
-        if (!mounted) return;
-        final problems = ide.problems;
-        if (problems.isEmpty && ide.compileResult != null) {
-          setState(() => _chat.add(_ChatMsg(
-              'ai',
-              '✓ Compiled clean — ${ide.compileResult!['size'] ?? '?'} bytes, '
-              '${ide.compileResult!['instructions'] ?? '?'} instructions. '
-              'Ready for you to deploy from the Contracts view.')));
-          break;
-        }
-        if (round >= 4) {
-          setState(() => _chat.add(_ChatMsg(
-              'ai',
-              'Stopped after 4 rounds — the remaining problems are in the '
-              'Problems panel. Ask me to keep going if you want.')));
-          break;
-        }
-        setState(() {
-          _chat.add(_ChatMsg(
-              'user',
-              'Compile feedback — fix these problems with complete files:\n'
-              '${problems.isEmpty ? '(the compile returned no result)' : problems.join('\n')}'));
-          _agentStatus = 'Agent round ${round + 1} — fixing compile problems…';
-        });
+        setState(() => _chat.add(_ChatMsg('ai', reply, _parseFiles(reply))));
       }
     } catch (e) {
       if (mounted) setState(() => _chatError = '$e');
@@ -257,6 +238,166 @@ class _AiTabState extends State<AiTab> {
         });
       }
     }
+  }
+
+  static const _agentSystem = 'You are an autonomous agent inside '
+      'OctraStudio, an IDE for Octra Network AML smart contracts, with '
+      'tools that control the whole app. Work like this: read the project '
+      'first (project_read), write complete files with project_write_file, '
+      'compile after changes, and fix problems until it builds. Tools '
+      'that sign or spend (deploy, send, swap, bridge lock, privacy ops) '
+      'ask the user for approval inside the studio — if one is denied, do '
+      'not retry it unchanged. Be concise; narrate briefly between tool '
+      'calls.';
+
+  void _activity(String line) {
+    if (!mounted) return;
+    setState(() => _chat.add(_ChatMsg('tool', line)));
+  }
+
+  Future<String> _runTool(String name, Map<String, dynamic> args) async {
+    var argLine =
+        args.entries.map((e) => '${e.key}: ${e.value}').join(', ');
+    if (argLine.length > 90) argLine = '${argLine.substring(0, 90)}…';
+    _activity('⚙ $name${argLine.isEmpty ? '' : ' · $argLine'}');
+    final out = await engine.invoke(name, args);
+    _activity(out.length > 220 ? '${out.substring(0, 220)}…' : out);
+    return out;
+  }
+
+  /// The agentic loop with native tool use — the model calls
+  /// tools, the engine runs them (with approval gates), results
+  /// go back, until the model finishes or 12 steps are used.
+  Future<void> _sendAgent() async {
+    if (settings.provider == 'anthropic') {
+      await _agentAnthropic();
+    } else {
+      await _agentOpenAI();
+    }
+  }
+
+  Future<void> _agentAnthropic() async {
+    final api = <Map<String, dynamic>>[
+      for (final m in _history())
+        {'role': m['role'], 'content': m['content']},
+    ];
+    final tools = [
+      for (final t in engine.tools)
+        {
+          'name': t.name,
+          'description': t.description,
+          'input_schema': t.schema,
+        },
+    ];
+    for (var step = 0; step < 12; step++) {
+      if (!mounted) return;
+      setState(() => _agentStatus = 'Agent step ${step + 1}…');
+      final res = await http.post(
+        Uri.parse('https://api.anthropic.com/v1/messages'),
+        headers: {
+          'x-api-key': settings.apiKey,
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({
+          'model': settings.model,
+          'max_tokens': 4096,
+          'system': _agentSystem,
+          'tools': tools,
+          'messages': api,
+        }),
+      );
+      final j = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(j['error']?['message'] ?? 'HTTP ${res.statusCode}');
+      }
+      final content = (j['content'] as List).cast<Map<String, dynamic>>();
+      api.add({'role': 'assistant', 'content': content});
+      final texts = content
+          .where((c) => c['type'] == 'text')
+          .map((c) => c['text'] as String)
+          .join('\n')
+          .trim();
+      if (texts.isNotEmpty && mounted) {
+        setState(() => _chat.add(_ChatMsg('ai', texts)));
+      }
+      final uses = content.where((c) => c['type'] == 'tool_use').toList();
+      if (uses.isEmpty) return;
+      final results = <Map<String, dynamic>>[];
+      for (final u in uses) {
+        final out = await _runTool(
+            u['name'] as String,
+            (u['input'] as Map?)?.cast<String, dynamic>() ?? {});
+        results.add({
+          'type': 'tool_result',
+          'tool_use_id': u['id'],
+          'content': out,
+        });
+      }
+      api.add({'role': 'user', 'content': results});
+    }
+    _activity('Agent stopped after 12 steps.');
+  }
+
+  Future<void> _agentOpenAI() async {
+    final base = settings.endpoint.replaceAll(RegExp(r'/$'), '');
+    final api = <Map<String, dynamic>>[
+      {'role': 'system', 'content': _agentSystem},
+      for (final m in _history())
+        {'role': m['role'], 'content': m['content']},
+    ];
+    final tools = [
+      for (final t in engine.tools)
+        {
+          'type': 'function',
+          'function': {
+            'name': t.name,
+            'description': t.description,
+            'parameters': t.schema,
+          },
+        },
+    ];
+    for (var step = 0; step < 12; step++) {
+      if (!mounted) return;
+      setState(() => _agentStatus = 'Agent step ${step + 1}…');
+      final res = await http.post(
+        Uri.parse('$base/chat/completions'),
+        headers: {
+          'authorization': 'Bearer ${settings.apiKey}',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({
+          'model': settings.model,
+          'tools': tools,
+          'messages': api,
+        }),
+      );
+      final j = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200) {
+        throw Exception(j['error']?['message'] ?? 'HTTP ${res.statusCode}');
+      }
+      final msg =
+          ((j['choices'] as List).first as Map)['message'] as Map<String, dynamic>;
+      api.add(msg);
+      final text = (msg['content'] as String?)?.trim() ?? '';
+      if (text.isNotEmpty && mounted) {
+        setState(() => _chat.add(_ChatMsg('ai', text)));
+      }
+      final calls = (msg['tool_calls'] as List?) ?? const [];
+      if (calls.isEmpty) return;
+      for (final c in calls) {
+        final fn = (c as Map)['function'] as Map;
+        final name = fn['name'] as String;
+        Map<String, dynamic> args = {};
+        try {
+          args = (jsonDecode(fn['arguments'] as String) as Map)
+              .cast<String, dynamic>();
+        } catch (_) {}
+        final out = await _runTool(name, args);
+        api.add({'role': 'tool', 'tool_call_id': c['id'], 'content': out});
+      }
+    }
+    _activity('Agent stopped after 12 steps.');
   }
 
   @override
@@ -286,7 +427,87 @@ class _AiTabState extends State<AiTab> {
               ],
             ),
             const SizedBox(height: 20),
+            _approvalsCard(),
+            const SizedBox(height: 20),
             _chatCard(ctrl),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Permission center: the trust mode + live approval cards.
+  /// When an agent (built-in or external) wants to sign or spend,
+  /// it waits here for a human decision.
+  Widget _approvalsCard() {
+    return ListenableBuilder(
+      listenable: engine,
+      builder: (context, _) => _card(
+        'Agent permissions',
+        'Tools that sign or spend wait for your approval. Reads and project edits run automatically.',
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text('Trust mode', style: Ide.uiSize(12.5, color: Ide.muted)),
+                const SizedBox(width: 12),
+                DropdownButton<TrustMode>(
+                  value: engine.trustMode,
+                  dropdownColor: const Color(0xFF25252F),
+                  style: Ide.uiSize(12.5),
+                  items: const [
+                    DropdownMenuItem(
+                        value: TrustMode.askSigning,
+                        child: Text('Ask for signing & spending')),
+                    DropdownMenuItem(
+                        value: TrustMode.askAll,
+                        child: Text('Ask for everything')),
+                    DropdownMenuItem(
+                        value: TrustMode.fullAuto,
+                        child: Text('Full auto (no asking)')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) engine.setTrustMode(v);
+                  },
+                ),
+              ],
+            ),
+            if (engine.pending.isEmpty)
+              Text('No actions waiting for approval.',
+                  style: Ide.uiSize(12.5, color: Ide.faint))
+            else
+              for (final ap in engine.pending)
+                Container(
+                  margin: const EdgeInsets.only(top: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2A2410),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Ide.amber),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.lock_outline, size: 16, color: Ide.amber),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '${ap.summary}${ap.external ? '  ·  requested by an external agent' : ''}',
+                          style: Ide.uiSize(13, color: Colors.white),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => engine.resolveApproval(ap, false),
+                        child: Text('Deny', style: Ide.uiSize(13, color: Ide.red)),
+                      ),
+                      FilledButton(
+                        onPressed: () => engine.resolveApproval(ap, true),
+                        style: FilledButton.styleFrom(backgroundColor: Ide.green),
+                        child: const Text('Approve'),
+                      ),
+                    ],
+                  ),
+                ),
           ],
         ),
       ),
@@ -506,15 +727,21 @@ class _AiTabState extends State<AiTab> {
   Widget _chatCard(WalletController ctrl) {
     return _card(
       'Chat — build from a prompt',
-      'The AI sees your open project. In agent mode it writes, compiles and fixes until it builds.',
+      'In agent mode the AI drives the whole studio with tools and asks permission before anything that signs or spends.',
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (_chat.isEmpty)
             Text('Try: "Add a pause function to the token" or "Write an escrow program for two parties".',
                 style: Ide.uiSize(12.5, color: Ide.faint)),
-          for (final m in _chat) ...[
-            Container(
+          for (final m in _chat)
+            if (m.role == 'tool')
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6, left: 4),
+                child: Text(m.text, style: Ide.monoSize(11, color: Ide.faint)),
+              )
+            else ...[
+              Container(
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
@@ -584,8 +811,8 @@ class _AiTabState extends State<AiTab> {
               Expanded(
                 child: Text(
                   _agentMode
-                      ? 'Agent mode — the AI applies its files, compiles, and fixes problems until it builds (max 4 rounds)'
-                      : 'Agent mode off — you review and apply each reply yourself',
+                      ? 'Agent mode — the AI controls the whole studio through tools (files, compile, chain, views); signing actions ask your permission below'
+                      : 'Agent mode off — plain chat; you review and apply each reply yourself',
                   style: Ide.uiSize(12, color: Ide.muted),
                 ),
               ),

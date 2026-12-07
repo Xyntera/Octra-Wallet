@@ -242,13 +242,26 @@ class _AiTabState extends State<AiTab> {
 
   static const _agentSystem = 'You are an autonomous agent inside '
       'OctraStudio, an IDE for Octra Network AML smart contracts, with '
-      'tools that control the whole app. Work like this: read the project '
-      'first (project_read), write complete files with project_write_file, '
-      'compile after changes, and fix problems until it builds. Tools '
-      'that sign or spend (deploy, send, swap, bridge lock, privacy ops) '
-      'ask the user for approval inside the studio — if one is denied, do '
-      'not retry it unchanged. Be concise; narrate briefly between tool '
-      'calls.';
+      'tools that control the whole app — project, compile/deploy, '
+      'programs, circles, bridge, swap, privacy, stealth, wallet and '
+      'views.\n'
+      'Workflows:\n'
+      '- Programs: project_read first, write complete files with '
+      'project_write_file, compile after changes, fix problems until it '
+      'builds, then deploy_program (approval-gated).\n'
+      '- Circles: circle_create makes a new circle (0.2 OCT). Always run '
+      'circle_publish_plan before circle_publish so the user sees the '
+      'fees in the approval. Sealed publishing needs a passphrase from '
+      'the user — ask for it, never invent one, never repeat it back.\n'
+      '- Bridge back is two user-signed Ethereum transactions: use '
+      'bridge_back_calldata, explain the steps, then track with '
+      'bridge_back_record once the user gives you the burn tx hash.\n'
+      '- Privacy: PVAC profiles are routed automatically per network; '
+      'fees are dynamic. Stealth claims need stealth_scan first.\n'
+      'Tools that sign or spend ask the user for approval inside the '
+      'studio — if one is denied, do not retry it unchanged; ask what '
+      'they want instead. State amounts and networks plainly in your '
+      'narration. Be concise; narrate briefly between tool calls.';
 
   void _activity(String line) {
     if (!mounted) return;
@@ -731,9 +744,32 @@ class _AiTabState extends State<AiTab> {
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_chat.isEmpty)
-            Text('Try: "Add a pause function to the token" or "Write an escrow program for two parties".',
+          if (_chat.isEmpty) ...[
+            Text('Try one of these, or type your own:',
                 style: Ide.uiSize(12.5, color: Ide.faint)),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final prompt in const [
+                  'Write a token program and compile it',
+                  'Create a circle and publish a landing page for it',
+                  'Check my wallet, balances and node status',
+                  'Add a pause function to my program',
+                  'Plan a publish of my project files to my circle',
+                  'Scan for stealth transfers I can claim',
+                ])
+                  ActionChip(
+                    label: Text(prompt, style: Ide.uiSize(12)),
+                    backgroundColor: const Color(0xFF23232F),
+                    side: const BorderSide(color: Ide.lineSoft),
+                    onPressed: () => setState(() => _input.text = prompt),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+          ],
           for (final m in _chat)
             if (m.role == 'tool')
               Padding(

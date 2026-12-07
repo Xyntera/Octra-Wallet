@@ -133,6 +133,14 @@ class AgentEngine extends ChangeNotifier {
       'privacy_decrypt' => 'Decrypt ${s(a['amount'])} OCT (PVAC)',
       'stealth_claim' => 'Claim stealth transfer ${s(a['id'])}',
       'project_delete_file' => 'Delete project file ${s(a['path'])}',
+      'circle_create' =>
+        'Create a new ${a['sealed'] == true ? 'sealed' : 'public'} circle (0.2 OCT deploy fee)',
+      'circle_publish' =>
+        'Publish ${(a['files'] as Map?)?.length ?? 0} file(s) to circle ${s(a['circle_id'])}',
+      'circle_publish_sealed' =>
+        'Publish ${(a['files'] as Map?)?.length ?? 0} sealed file(s) to circle ${s(a['circle_id'])} (uses the passphrase given)',
+      'circle_program_call' =>
+        'Call ${s(a['method'])} on circle ${s(a['circle_id'])} (a signed transaction)',
       _ => name,
     };
   }
@@ -148,6 +156,54 @@ class AgentEngine extends ChangeNotifier {
       {'type': 'string', 'description': desc};
   static Map<String, dynamic> _num(String desc) =>
       {'type': 'number', 'description': desc};
+  static Map<String, dynamic> _bool(String desc) =>
+      {'type': 'boolean', 'description': desc};
+  static Map<String, dynamic> _map(String desc) =>
+      {'type': 'object', 'description': desc};
+  static Map<String, dynamic> _arr(String desc) =>
+      {'type': 'array', 'description': desc, 'items': {}};
+
+  /// Content type by file extension — the agent publishes text
+  /// assets; binary files go through the Circle Studio UI.
+  static String _contentType(String path) {
+    final p = path.toLowerCase();
+    if (p.endsWith('.html') || p.endsWith('.htm')) return 'text/html';
+    if (p.endsWith('.css')) return 'text/css';
+    if (p.endsWith('.js') || p.endsWith('.mjs')) return 'text/javascript';
+    if (p.endsWith('.json')) return 'application/json';
+    if (p.endsWith('.svg')) return 'image/svg+xml';
+    if (p.endsWith('.md')) return 'text/markdown';
+    if (p.endsWith('.txt')) return 'text/plain';
+    if (p.endsWith('.xml')) return 'application/xml';
+    if (p.endsWith('.wasm')) return 'application/wasm';
+    return 'application/octet-stream';
+  }
+
+  /// The publish dry-run math, shared by circle_publish_plan and
+  /// the publish summary: deploy fee is separate; per-file fees
+  /// follow the node's size table via the wallet core.
+  static Map<String, dynamic> _publishPlan(Map<dynamic, dynamic> files) {
+    var total = 0;
+    final perFile = <Map<String, dynamic>>[];
+    for (final e in files.entries) {
+      final bytes = utf8.encode(e.value.toString()).length;
+      final fee = WalletController.circleAssetFeeOu(bytes);
+      total += fee;
+      perFile.add({
+        'path': e.key.toString(),
+        'bytes': bytes,
+        'fee_ou': fee,
+        'chunked': bytes > 2 * 1024 * 1024,
+      });
+    }
+    return {
+      'files': perFile,
+      'total_fee_ou': total,
+      'total_fee_oct': total / 1000000,
+      'over_cap': files.entries
+          .any((e) => utf8.encode(e.value.toString()).length > 33554432),
+    };
+  }
 
   String _res(RpcResponse r, String okText) {
     final err = _ctrl.rpc.rpcError(r);
@@ -454,6 +510,157 @@ class AgentEngine extends ChangeNotifier {
         }
         final res = await _ctrl.claimStealthTransfer(claim);
         return _res(res, 'claimed into the private balance');
+      },
+    ),
+    AgentToolDef(
+      'circle_info',
+      'Read a circle: descriptor/public identity, program info and object references. Also adds it to recents.',
+      _obj({'circle_id': _str('Circle id (oct…)')}, ['circle_id']),
+      AgentPermission.auto,
+      (a) async {
+        final id = a['circle_id'].toString();
+        final info = await _ctrl.fetchCircleInfo(id);
+        final program = await _ctrl.fetchCircleProgramInfo(id);
+        final (refs, refErr) = await _ctrl.fetchCircleObjectRefs(id);
+        await _ctrl.rememberRecentCircle(id);
+        final out = jsonEncode({
+          'info': info,
+          'program': program,
+          'object_refs': refs,
+          'refs_error': refErr,
+        });
+        return out.length > 3500 ? '${out.substring(0, 3500)}…' : out;
+      },
+    ),
+    AgentToolDef(
+      'circle_recents',
+      'List the circles recently opened on this network.',
+      _obj({}),
+      AgentPermission.auto,
+      (_) async => jsonEncode(await _ctrl.loadRecentCircles()),
+    ),
+    AgentToolDef(
+      'circle_open',
+      'Open a circle in the Circle Manager view and add it to recents.',
+      _obj({'circle_id': _str('Circle id (oct…)')}, ['circle_id']),
+      AgentPermission.auto,
+      (a) async {
+        await _ctrl.rememberRecentCircle(a['circle_id'].toString());
+        ide.openTab(const IdeTab.special('circle-manager'));
+        return 'circle manager opened; ${a['circle_id']} is in recents';
+      },
+    ),
+    AgentToolDef(
+      'circle_create',
+      'Create a NEW circle owned by the active wallet (deploy fee 0.2 OCT). Returns the circle id. Approval-gated.',
+      _obj({'sealed': _bool('true for a sealed circle, false for public')},
+          ['sealed']),
+      AgentPermission.ask,
+      (a) async {
+        final r = await _ctrl.deployCircle(sealed: a['sealed'] == true);
+        final err = _ctrl.rpc.rpcError(r.res);
+        if (err != null) return 'error: $err';
+        await _ctrl.rememberRecentCircle(r.circleId);
+        return 'circle created: ${r.circleId}';
+      },
+    ),
+    AgentToolDef(
+      'circle_publish_plan',
+      'Dry-run a publish: per-file fees and chunking for a map of path → text content, plus the total. Nothing is signed.',
+      _obj({'files': _map('Map of path → text content')}, ['files']),
+      AgentPermission.auto,
+      (a) async =>
+          jsonEncode(_publishPlan((a['files'] as Map).cast<dynamic, dynamic>())),
+    ),
+    AgentToolDef(
+      'circle_publish',
+      'Publish text files to a circle (public). Large files are chunked automatically. Each file is a signed transaction with its size-based fee. Approval-gated.',
+      _obj({
+        'circle_id': _str('Circle id (oct…)'),
+        'files': _map('Map of path → text content'),
+      }, ['circle_id', 'files']),
+      AgentPermission.ask,
+      (a) async {
+        final id = a['circle_id'].toString();
+        final files = (a['files'] as Map).cast<dynamic, dynamic>();
+        final done = <String>[];
+        for (final e in files.entries) {
+          final path = e.key.toString();
+          await _ctrl.putCircleAsset(
+            circleId: id,
+            path: path,
+            bytes: Uint8List.fromList(utf8.encode(e.value.toString())),
+            contentType: _contentType(path),
+          );
+          done.add(path);
+        }
+        return 'published ${done.length} file(s) to $id: ${done.join(', ')}';
+      },
+    ),
+    AgentToolDef(
+      'circle_publish_sealed',
+      'Publish text files to a circle SEALED (encrypted with the passphrase, OCRS1) — readers need the passphrase. Max 2 MiB per file. Approval-gated.',
+      _obj({
+        'circle_id': _str('Circle id (oct…)'),
+        'files': _map('Map of path → text content'),
+        'passphrase': _str('Sealing passphrase'),
+      }, ['circle_id', 'files', 'passphrase']),
+      AgentPermission.ask,
+      (a) async {
+        final id = a['circle_id'].toString();
+        final files = (a['files'] as Map).cast<dynamic, dynamic>();
+        final done = <String>[];
+        for (final e in files.entries) {
+          final path = e.key.toString();
+          await _ctrl.putCircleAssetSealed(
+            circleId: id,
+            path: path,
+            bytes: Uint8List.fromList(utf8.encode(e.value.toString())),
+            contentType: _contentType(path),
+            passphrase: a['passphrase'].toString(),
+          );
+          done.add(path);
+        }
+        return 'sealed-published ${done.length} file(s) to $id: ${done.join(', ')}';
+      },
+    ),
+    AgentToolDef(
+      'circle_program_view',
+      'Read-only view call into a circle program (no transaction).',
+      _obj({
+        'circle_id': _str('Circle id (oct…)'),
+        'method': _str('Method name'),
+        'params_json': _str('Params as a JSON string, e.g. "[]"'),
+      }, ['circle_id', 'method']),
+      AgentPermission.auto,
+      (a) async {
+        final r = await _ctrl.viewCircleProgram(
+          a['circle_id'].toString(),
+          a['method'].toString(),
+          a['params_json']?.toString() ?? '[]',
+        );
+        final s = jsonEncode(r);
+        return s.length > 3000 ? '${s.substring(0, 3000)}…' : s;
+      },
+    ),
+    AgentToolDef(
+      'circle_program_call',
+      'Call a circle program method as a signed circle_call transaction. Approval-gated.',
+      _obj({
+        'circle_id': _str('Circle id (oct…)'),
+        'method': _str('Method name'),
+        'params': _arr('JSON params array'),
+        'amount_raw': _str('Optional amount in raw units (default 0)'),
+      }, ['circle_id', 'method', 'params']),
+      AgentPermission.ask,
+      (a) async {
+        final res = await _ctrl.callCircleProgram(
+          circleId: a['circle_id'].toString(),
+          method: a['method'].toString(),
+          params: (a['params'] as List?) ?? const [],
+          amountRaw: a['amount_raw']?.toString() ?? '0',
+        );
+        return _res(res, 'circle call submitted');
       },
     ),
   ];

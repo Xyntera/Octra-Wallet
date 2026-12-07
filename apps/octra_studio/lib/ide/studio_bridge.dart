@@ -226,7 +226,7 @@ Endpoints:
 - POST /project/file — JSON {path, content} creates or replaces a file and opens it
 - POST /project/compile — compiles through the Octra node; returns {ok, problems, result}
 - GET  /project/output — problems and output logs
-- GET  /agent/tools — the full agent tool catalog (project, compile, deploy, chain reads/writes, privacy, views)
+- GET  /agent/tools — the full agent tool catalog (project, compile, deploy, circles end-to-end, chain reads/writes, privacy, views)
 - POST /agent/tool — JSON {name, args} runs one tool and returns {result}
 
 Workflow: read the project first, write complete files (not diffs), then compile and fix every problem until ok is true. AML is Octra's contract language; the node compiles it (multi-file projects compile together, the main file is the entry point). Tools marked "ask" (deploy, send, swap, bridge lock, privacy ops, network switch) pop an approval card in the studio and the request waits for my decision — a denial comes back as the tool result; never retry a denied action unchanged.''';

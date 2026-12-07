@@ -11,15 +11,18 @@
   <img src="https://img.shields.io/badge/Flutter-02569B?style=for-the-badge&logo=flutter&logoColor=white" />
   <img src="https://img.shields.io/badge/Dart-0175C2?style=for-the-badge&logo=dart&logoColor=white" />
   <img src="https://img.shields.io/badge/Security-Encrypted-green?style=for-the-badge" />
-  <img src="https://img.shields.io/badge/Version-1.3.1-blue?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/Version-1.4.1-blue?style=for-the-badge" />
 
 </div>
 
 ---
 
-**Octra Wallet** is a Flutter mobile wallet for the **Octra Network** with a
-native wallet-core bridge for privacy operations. PVAC crypto runs locally on
-device through native libraries packaged in the app, not through a server.
+**Octra Wallet** is a Flutter wallet for the **Octra Network** — Android,
+Windows, macOS and Linux — with a native wallet-core bridge for privacy
+operations. PVAC crypto runs locally on device through native libraries
+packaged in the app, not through a server. Its desktop companion,
+[**OctraStudio**](#-octra-studio-beta), is a full developer studio for
+building Octra programs and circles.
 
 ## 🚀 Features
 
@@ -42,6 +45,7 @@ device through native libraries packaged in the app, not through a server.
 * **Public Send**: Sign and submit normal OCT transfers from Flutter.
 * **Bulk Public Send**: Submit up to 5 public transfers with sequential nonces.
 * **Privacy Operations**: Register PVAC key, encrypt, decrypt, stealth send, scan, and claim with native PVAC.
+* **Dual-Profile PVAC Core (v1.3.3)**: Mainnet and devnet run different node generations and expect different PVAC key formats — the wallet carries both key stacks in one native library and routes every privacy operation by network (legacy on mainnet, extended on devnet), so keys always match the network you are on.
 * **Tokens**: Discover token contracts, import a token by address, delete imported tokens, and send token transfers.
 * **Dynamic Fees**: Uses fee recommendations per operation type before submitting transactions.
 * **Swap (v1.3.0)**: OCT ⇄ tUSD on the official devnet AMM pool, with live reserves and quote estimates (Exchange tab, devnet only).
@@ -51,6 +55,10 @@ device through native libraries packaged in the app, not through a server.
 * **Upstream-Synced PVAC (v1.3.0)**: Native core synced with official octra-labs/webcli (Nov 2026), including its PVAC security fixes; scanned stealth claims persist across network and wallet switches, and read RPCs retry transient failures.
 * **Refresh Support**: Pull to refresh for latest network state.
 
+### ⭕ Circles (v1.4.0)
+* **Circles Viewer**: Open any circle by id or `oct://` link — public identity, program info and object references, read-only.
+* **Recents**: The last circles you opened, kept per network.
+
 ### 📊 Portfolio (v1.0.2+)
 * **Live OCT/USD Price**: Fetches current price and 24h change from CoinGecko.
 * **7-Day Price Chart**: Interactive line chart with touch-to-inspect values.
@@ -58,9 +66,37 @@ device through native libraries packaged in the app, not through a server.
 
 ### 🎨 Customization & UX
 * **Multiple Wallets**: Create and manage multiple wallets in one app.
+* **Hide Balances (v1.4.1)**: One toggle masks balances across Home and Portfolio for privacy in public.
+* **Backup Reminder (v1.4.1)**: A Home reminder stays until each wallet's backup is confirmed.
+* **2026 UI Refresh (v1.3.4)**: A modern design system with a floating glass tab bar across the app.
 * **Customization**: Rename wallets and assign custom colors for easy identification.
 * **Smooth Animations**: A polished, premium native feel with 60fps animations.
 * **Dark Mode**: Sleek, eye-friendly interface.
+
+## 🧑‍💻 OctraStudio (Beta)
+
+**OctraStudio** is the desktop developer studio for Octra, shipped in the
+beta releases alongside the wallet. It shares the wallet's vault on the same
+machine and is built as a code workbench — not a wallet skin:
+
+* **Programs IDE**: Multi-file AML projects and the six official templates, compiled by the node itself, with constructor params, fee preview and one-click deploy.
+* **Real editor**: Syntax highlighting, find & replace, go-to-line, zoom, auto-indent and bracket pairs.
+* **Circle Studio & Manager**: Create and publish circles (public or sealed) with an itemized dry-run, and manage existing circles including binary uploads.
+* **Circle Browser**: Run circle apps in-app with the native-confirmed bridge.
+* **Developer Tools**: Program console, transaction inspector, PVAC migration checker and a node panel with endpoint health.
+* **Verify & inspect**: Load any deployed program to see its info and storage, and verify published source against the deployed code.
+* **Built-in documentation**: The studio explains itself — AML, circles, privacy, bridge and shortcuts, all offline.
+* **AI-ready**: A built-in **Studio Bridge** API lets Claude, Muse or any AI read the project, write files and compile through the studio (deploys always stay a human click). A built-in AI chat (Anthropic or any OpenAI-compatible endpoint) and a Tailscale "Muse connection" are included, so you can build from a prompt in your chat and watch it happen in the studio.
+
+👉 [octrawallet.com/studio](https://octrawallet.com/studio)
+
+## 🧪 Beta Program
+
+Beta builds ship wallet + OctraStudio together, ahead of stable:
+
+- **v1.5.0-beta.1** — OctraStudio's first release, passcode upgrade, watch-only wallets, encrypted backup export/restore, Developer Tools and in-app activity alerts. [Release notes](https://github.com/Xyntera/Octra-Wallet/blob/beta/docs/release-notes-v1.5.0-beta.1.md) · [Download](https://github.com/Xyntera/Octra-Wallet/releases/tag/v1.5.0-beta.1)
+
+Stable releases remain the recommended builds for real funds.
 
 ## Current Architecture
 
@@ -68,10 +104,11 @@ The chosen architecture is:
 
 - Flutter UI in this repository
 - native wallet core loaded through a Flutter FFI bridge
-- vendored `native/vendor/webcli/pvac` C++ backend for PVAC privacy operations
+- vendored `native/vendor/webcli/pvac` C++ backend for PVAC privacy operations — two key profiles (legacy + extended) selected per network
 - serialized background PVAC worker using Flutter isolates to avoid UI freezes
 - `webcli` kept as the upstream behavior reference only
 - no wallet server process inside the APK
+- OctraStudio (`apps/octra_studio`) is a standalone desktop app with a path dependency on the wallet package, sharing the vault
 
 The Android release APK packages `liboctra_core.so`, OpenSSL `libcrypto.so`, and
 `libc++_shared.so` for supported ABIs. iOS native static archives are produced
@@ -88,6 +125,11 @@ GitHub Actions setup is documented in
 [`docs/github-actions-build.md`](docs/github-actions-build.md).
 
 Release notes:
+- [v1.4.1](docs/release-notes-v1.4.1.md) — Hide balances, backup reminder
+- [v1.4.0](docs/release-notes-v1.4.0.md) — Circles viewer
+- [v1.3.4](docs/release-notes-v1.3.4.md) — 2026 UI refresh
+- [v1.3.3](docs/release-notes-v1.3.3.md) — Dual-profile PVAC core (legacy mainnet / extended devnet)
+- [v1.3.2](docs/release-notes-v1.3.2.md) — PVAC keygen compatibility fix
 - [v1.3.1](docs/release-notes-v1.3.1.md) — Lock screen & startup: fingerprint unlock, auto-lock, brute-force lockout, seed recovery
 - [v1.3.0](docs/release-notes-v1.3.0.md) — Upstream PVAC sync, Exchange tab (Swap/Bridge), HD accounts, address book
 - [v1.2.0](docs/release-notes-v1.2.0.md)
@@ -98,8 +140,10 @@ Release notes:
 
 ## 📥 Download
 
-Get the latest production APK from the
-[Releases Page](https://github.com/Xyntera/Octra-Wallet/releases).
+Get the latest release — Android APK plus Windows, macOS and Linux desktop
+builds — from the
+[Releases Page](https://github.com/Xyntera/Octra-Wallet/releases), or from
+[octrawallet.com](https://octrawallet.com).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Xyntera/Octra-Wallet/main/assets/splash.png" width="300" alt="App Splash Screen" />
@@ -136,6 +180,12 @@ Get the latest production APK from the
     flutter build apk --release
     ```
     The output will be in `build/app/outputs/flutter-apk/app-release.apk`.
+
+5.  **Run OctraStudio (desktop)**
+    ```bash
+    cd apps/octra_studio
+    flutter run -d windows   # or macos / linux
+    ```
 
 ## 🏗️ Tech Stack
 * **Framework**: Flutter (Dart)

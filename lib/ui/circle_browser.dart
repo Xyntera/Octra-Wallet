@@ -15,9 +15,13 @@ import 'brand.dart';
 /// way the official web client does — the circle's resources are
 /// served by a local server (see [CircleServer]) and rendered in a
 /// webview with the `window.OctraCircle` bridge. Read bridge
-/// methods are answered from the node; anything that would sign
+/// methods are answered from the node only after the user's
+/// per-circle consent grant for the read's scope (W2-5, mirroring
+/// webcli's ensureBridgeGrant); anything that would sign
 /// (program calls) asks the user natively first — a circle page
-/// never sees a PIN or key material.
+/// never sees a PIN or key material. The webview is locked to the
+/// local server origin and the bridge JS handlers are registered
+/// only while a circle page is loaded (W2-2).
 class CircleBrowserPage extends StatefulWidget {
   const CircleBrowserPage({
     super.key,
@@ -45,6 +49,19 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
   bool _loading = true;
   late String _uri;
   Future<void> _confirmChain = Future.value();
+
+  // W2-2: the octraBridge / octraNavigate JS handlers are only
+  // registered while the webview shows a page from the local
+  // circle server; they are removed as soon as it navigates
+  // anywhere else, so a foreign page can never inherit them.
+  bool _handlersActive = false;
+  bool _externalPromptOpen = false;
+
+  // W2-5: per-circle, per-scope read grants for this browser
+  // session (mirrors webcli's ensureBridgeGrant). Keys are
+  // '<circleId>:<scope>'; a grant is asked once, then reused until
+  // this page is closed. Denied reads fail with webcli's refusal.
+  final Set<String> _readGrants = <String>{};
 
   // Windows WebView2 only: the shared environment with a writable
   // per-user data folder (see _webViewEnvironment).
@@ -93,11 +110,19 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
         });
       }
     });
+    // W2-2: never serve (or build a host page for) an invalid id.
+    if (!isValidCircleId(widget.circleId)) {
+      _error = 'Invalid circle id.';
+      _loading = false;
+      return;
+    }
     _start();
   }
 
   @override
   void dispose() {
+    final web = _web;
+    if (web != null) _unregisterBridgeHandlers(web);
     _server?.close();
     super.dispose();
   }
@@ -129,9 +154,112 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
 
   // --- Bridge + local API actions -----------------------------------
 
+  // --- Read consent (W2-5) -------------------------------------------
+
+  /// The webcli grant scope a bridge method needs before it is
+  /// answered, or null when the method needs no grant:
+  /// `circle.context` and `circle.asset` are grant-free in webcli
+  /// (ensureBridgeGrant returns early for them), and `program.call`
+  /// keeps its own per-call native confirmation instead of a grant.
+  static String? _readScopeOf(String method) {
+    switch (method) {
+      case 'wallet.info':
+      case 'wallet.address':
+        return 'wallet.info';
+      case 'wallet.balance':
+        return 'wallet.balance';
+      case 'circle.info':
+        return 'circle.info';
+      case 'program.info':
+      case 'program.view':
+      case 'program.storage':
+        return 'program.read';
+      case 'object.list.read':
+      case 'object.refs.read':
+        return 'circle.read';
+      default:
+        return null;
+    }
+  }
+
+  /// The consent text for a scope — webcli's bridgeGrantTextOf
+  /// wording (static/circles.js), naming the circle by its URI.
+  static String _readGrantText(String cid, String scope) {
+    final uri = 'oct://$cid/';
+    switch (scope) {
+      case 'wallet.info':
+        return 'allow this circle to read the active wallet address '
+            'for this session?\n\n$uri';
+      case 'wallet.balance':
+        return 'allow this circle to read wallet balances for this '
+            'session?\n\n$uri';
+      case 'program.read':
+        return 'allow this circle to read onchain program state for '
+            'this session?\n\n$uri';
+      case 'circle.read':
+        return 'allow this circle to read low-level circle runtime '
+            'state for this session?\n\n$uri';
+      default:
+        return 'allow this circle to use runtime access method '
+            '$scope for this session?\n\n$uri';
+    }
+  }
+
+  /// Mirrors webcli's ensureBridgeGrant: the first read of a scope
+  /// for a circle asks the user once (serialized on the same chain
+  /// as program-call confirmations, so dialogs never stack); the
+  /// grant then covers that circle + scope for the rest of this
+  /// browser session. A denial fails the read with webcli's
+  /// refusal error — the bridge returns nothing for that circle.
+  Future<void> _ensureReadGrant(String cid, String method) {
+    final scope = _readScopeOf(method);
+    if (scope == null) return Future.value();
+    final key = '$cid:$scope';
+    if (_readGrants.contains(key)) return Future.value();
+    final completer = Completer<void>();
+    _confirmChain = _confirmChain.then((_) async {
+      try {
+        if (!_readGrants.contains(key)) {
+          if (!mounted) throw StateError('Circle browser is closed.');
+          final allowed = await showCupertinoDialog<bool>(
+            context: context,
+            builder: (ctx) => CupertinoAlertDialog(
+              title: const Text('Runtime access'),
+              content: Text(_readGrantText(cid, scope)),
+              actions: [
+                CupertinoDialogAction(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Deny'),
+                ),
+                CupertinoDialogAction(
+                  isDefaultAction: true,
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Allow'),
+                ),
+              ],
+            ),
+          );
+          if (allowed != true) {
+            throw StateError('runtime access denied: $method');
+          }
+          _readGrants.add(key);
+        }
+        completer.complete();
+      } catch (e) {
+        completer.completeError(e);
+      }
+    });
+    return completer.future;
+  }
+
   Future<Map<String, dynamic>> _onAction(
-      String method, Map<String, dynamic> payload, String circleId) {
+      String method, Map<String, dynamic> payload, String circleId) async {
     final cid = circleId.isNotEmpty ? circleId : widget.circleId;
+    // W2-5: reads are answered only after the per-circle consent
+    // grant for their scope; everything else (context, the
+    // circle's own assets, program.call's own confirmation, the
+    // unsupported publishing methods) flows as before.
+    await _ensureReadGrant(cid, method);
     switch (method) {
       case 'circle.context':
         return Future.value({
@@ -291,6 +419,116 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
 
   // --- Webview plumbing ----------------------------------------------
 
+  bool _isLocalServerUrl(WebUri? url) {
+    final server = _server;
+    if (url == null || server == null) return false;
+    return url.scheme == 'http' &&
+        url.host == '127.0.0.1' &&
+        url.port == server.port;
+  }
+
+  void _registerBridgeHandlers(InAppWebViewController controller) {
+    if (_handlersActive) return;
+    controller.addJavaScriptHandler(
+      handlerName: 'octraBridge',
+      callback: (args) async {
+        final method = args.isNotEmpty ? args[0].toString() : '';
+        final payload = args.length > 1 && args[1] is Map
+            ? Map<String, dynamic>.from(args[1] as Map)
+            : <String, dynamic>{};
+        return _onAction(method, payload, widget.circleId);
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'octraNavigate',
+      callback: (args) async {
+        if (args.isNotEmpty) _onNavigate(args[0].toString());
+        return null;
+      },
+    );
+    _handlersActive = true;
+  }
+
+  void _unregisterBridgeHandlers(InAppWebViewController controller) {
+    if (!_handlersActive) return;
+    _handlersActive = false;
+    for (final name in const ['octraBridge', 'octraNavigate']) {
+      try {
+        controller.removeJavaScriptHandler(handlerName: name);
+      } catch (_) {
+        // Not implemented on every platform; the navigation policy
+        // below still keeps foreign pages from loading at all.
+      }
+    }
+  }
+
+  /// Keeps the bridge handlers registered exactly while a circle
+  /// page (served by the local server) is loaded — W2-2.
+  void _syncBridgeHandlers(
+      InAppWebViewController controller, WebUri? url) {
+    if (_isLocalServerUrl(url)) {
+      _registerBridgeHandlers(controller);
+    } else if (url != null) {
+      _unregisterBridgeHandlers(controller);
+    }
+  }
+
+  /// Navigation lockdown (W2-2): only the local circle server
+  /// origin may load in the webview — host page, circle frame and
+  /// same-circle frame navigations all live there. Anything else
+  /// is cancelled; an external http(s) main-frame attempt is
+  /// offered to the system browser instead, after a native
+  /// confirmation, so it can never inherit the bridge handlers.
+  Future<NavigationActionPolicy?> _shouldOverrideUrlLoading(
+      InAppWebViewController controller, NavigationAction action) async {
+    final url = action.request.url;
+    if (_isLocalServerUrl(url)) return NavigationActionPolicy.ALLOW;
+    if (url != null && url.toString() == 'about:blank') {
+      return NavigationActionPolicy.ALLOW;
+    }
+    if (url != null &&
+        action.isForMainFrame &&
+        (url.scheme == 'http' || url.scheme == 'https')) {
+      _offerExternal(url);
+    }
+    return NavigationActionPolicy.CANCEL;
+  }
+
+  void _offerExternal(WebUri url) {
+    if (!mounted || _externalPromptOpen) return;
+    _externalPromptOpen = true;
+    showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Leave this circle?'),
+        content: Text(
+          'This circle tried to open an external page:\n\n$url\n\n'
+          'External pages never get access to the wallet bridge. '
+          'Open it in your browser instead?',
+        ),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Stay'),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Open in browser'),
+          ),
+        ],
+      ),
+    ).then((open) async {
+      _externalPromptOpen = false;
+      if (open == true) {
+        await launchUrl(
+          Uri.parse(url.toString()),
+          mode: LaunchMode.externalApplication,
+        );
+      }
+    });
+  }
+
   void _onNavigate(String uri) {
     if (!mounted) return;
     setState(() => _uri = uri);
@@ -298,6 +536,10 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
     final rest = uri.startsWith('oct://') ? uri.substring(6) : '';
     final slash = rest.indexOf('/');
     final cid = slash < 0 ? rest : rest.substring(0, slash);
+    // W2-2: an oct:// link inside a circle is untrusted input — a
+    // malformed target id never opens a browser page (it used to
+    // be substituted unescaped into the host page).
+    if (cid.isNotEmpty && !isValidCircleId(cid)) return;
     if (cid.isNotEmpty && cid != widget.circleId) {
       Navigator.of(context).push(
         CupertinoPageRoute(
@@ -412,28 +654,18 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
           ),
           onWebViewCreated: (controller) {
             _web = controller;
-            controller.addJavaScriptHandler(
-              handlerName: 'octraBridge',
-              callback: (args) async {
-                final method = args.isNotEmpty ? args[0].toString() : '';
-                final payload = args.length > 1 && args[1] is Map
-                    ? Map<String, dynamic>.from(args[1] as Map)
-                    : <String, dynamic>{};
-                return _onAction(method, payload, widget.circleId);
-              },
-            );
-            controller.addJavaScriptHandler(
-              handlerName: 'octraNavigate',
-              callback: (args) async {
-                if (args.isNotEmpty) _onNavigate(args[0].toString());
-                return null;
-              },
-            );
+            // The initial page is the local host page, so the
+            // bridge handlers go live with it (W2-2) and are then
+            // kept in sync with navigation by _syncBridgeHandlers.
+            _registerBridgeHandlers(controller);
           },
-          onLoadStart: (_, __) {
+          shouldOverrideUrlLoading: _shouldOverrideUrlLoading,
+          onLoadStart: (controller, url) {
+            _syncBridgeHandlers(controller, url);
             if (mounted) setState(() => _loading = true);
           },
-          onLoadStop: (_, __) {
+          onLoadStop: (controller, url) {
+            _syncBridgeHandlers(controller, url);
             if (mounted) setState(() => _loading = false);
           },
         ),

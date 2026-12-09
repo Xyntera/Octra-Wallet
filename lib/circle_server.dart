@@ -13,6 +13,50 @@ typedef CircleAsset = ({Uint8List bytes, String contentType, bool sealed});
 typedef CircleAssetFetcher = Future<CircleAsset> Function(
     String circleId, String path);
 
+/// Circle ids are `oct` followed by 44 base58 characters (the
+/// base58 alphabet excludes 0, O, I and l). Anything else is not a
+/// circle id and must never reach the host page or the asset routes
+/// (W2-2: an unvalidated id was substituted unescaped into the host
+/// page, allowing script breakout in the bridge's own context).
+final RegExp circleIdPattern = RegExp(r'^oct[1-9A-HJ-NP-Za-km-z]{44}$');
+
+/// Whether [id] is a syntactically valid circle id.
+bool isValidCircleId(String id) => circleIdPattern.hasMatch(id);
+
+/// Escapes a value for a double-quoted HTML attribute.
+String escapeHtmlAttribute(String value) => value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+
+/// Escapes a value for a single-quoted JS string literal in an
+/// inline script (also neutralizes `</script>` breakouts).
+String escapeJsString(String value) => value
+    .replaceAll('\\', '\\\\')
+    .replaceAll("'", "\\'")
+    .replaceAll('"', '\\"')
+    .replaceAll('\n', '\\n')
+    .replaceAll('\r', '\\r')
+    .replaceAll('<', '\\x3c')
+    .replaceAll('>', '\\x3e')
+    .replaceAll('&', '\\x26');
+
+/// Normalizes a circle resource path for use inside a URL in the
+/// host page: forces a leading slash, drops any query/fragment (the
+/// host page builds the query itself), and percent-encodes each
+/// segment so no character can break out of the attribute or alter
+/// the URL structure.
+String encodeServingPath(String path) {
+  var p = path.isEmpty ? '/index.html' : path;
+  final q = p.indexOf('?');
+  if (q >= 0) p = p.substring(0, q);
+  final h = p.indexOf('#');
+  if (h >= 0) p = p.substring(0, h);
+  if (!p.startsWith('/')) p = '/$p';
+  return p.split('/').map(Uri.encodeComponent).join('/');
+}
+
 /// Handles a wallet-mediated action requested by a circle page: a
 /// program call, a bridge method, or one of the local API posts.
 /// Returns the JSON result handed back to the page; throwing fails
@@ -42,6 +86,16 @@ typedef CircleActionHandler = Future<Map<String, dynamic>> Function(
 /// (as in the official client); the real guard is that no route
 /// accepts a PIN or key material — anything that signs goes through
 /// the [CircleActionHandler], which confirms natively in the app.
+///
+/// Isolation (W2-2, mirroring the official client): circle pages
+/// are served with a restrictive Content-Security-Policy (no
+/// external network, no remote scripts, no nested frames), the
+/// host page embeds them in an iframe sandboxed WITHOUT
+/// allow-same-origin (so circle script can only speak the
+/// token-checked postMessage bridge, never reach the host page or
+/// the webview's JS handlers directly), circle ids are validated
+/// before they are substituted or served, and every substitution
+/// into the host page is escaped for its context.
 class CircleServer {
   CircleServer._(this._server, this.token, this._fetchAsset, this._onAction);
 
@@ -76,9 +130,37 @@ class CircleServer {
 
   /// URL of the host page for [circleId] (the circle browser loads
   /// this; it can also be opened in an external browser).
-  String viewUrl(String circleId, {String path = '/index.html'}) =>
-      'http://127.0.0.1:$port/view/$circleId'
-      '?t=$token&path=${Uri.encodeComponent(path)}';
+  String viewUrl(String circleId, {String path = '/index.html'}) {
+    if (!isValidCircleId(circleId)) {
+      throw ArgumentError.value(circleId, 'circleId', 'invalid circle id');
+    }
+    return 'http://127.0.0.1:$port/view/$circleId'
+        '?t=$token&path=${Uri.encodeComponent(path)}';
+  }
+
+  /// The Content-Security-Policy served with circle HTML pages —
+  /// the webcli policy (`static/circles.js`: injectPublicPolicy /
+  /// injectSealedPolicy) adapted to this server's model: webcli
+  /// materializes every resource to a data: URL, while here the
+  /// circle's own resources come from this loopback origin, so the
+  /// origin replaces data: in the resource directives. The security
+  /// properties match: no external network at all (connect-src is
+  /// this origin only, which serves nothing but the circle's own
+  /// resources and token-checked API routes), no remote scripts, no
+  /// nested frames/workers/objects, no base or form targets.
+  String get _circleContentSecurityPolicy {
+    final origin = 'http://127.0.0.1:$port';
+    return "default-src 'none'; "
+        "script-src 'unsafe-inline' $origin; "
+        "style-src 'unsafe-inline' $origin; "
+        "img-src data: blob: $origin; "
+        "font-src data: $origin; "
+        "media-src data: blob: $origin; "
+        "connect-src $origin; "
+        "frame-src 'none'; child-src 'none'; worker-src 'none'; "
+        "object-src 'none'; base-uri 'none'; form-action 'none'; "
+        "manifest-src 'none'";
+  }
 
   Future<void> _handle(HttpRequest req) async {
     try {
@@ -87,9 +169,15 @@ class CircleServer {
       }
       final seg = req.uri.pathSegments;
       if (seg.length >= 2 && seg[0] == 'view') {
+        if (!isValidCircleId(seg[1])) {
+          return _json(req, 400, {'error': 'invalid circle id'});
+        }
         return _hostPage(req, seg[1]);
       }
       if (seg.length >= 2 && seg[0] == 'oct') {
+        if (!isValidCircleId(seg[1])) {
+          return _json(req, 400, {'error': 'invalid circle id'});
+        }
         final path = seg.length > 2 ? '/${seg.sublist(2).join('/')}' : '/';
         return _asset(req, seg[1], path);
       }
@@ -172,13 +260,20 @@ class CircleServer {
     var contentType = asset.contentType.trim();
     if (contentType.isEmpty) contentType = _guessContentType(path);
     var bytes = asset.bytes;
-    if (contentType.toLowerCase().contains('text/html')) {
+    final isHtml = contentType.toLowerCase().contains('text/html');
+    if (isHtml) {
       bytes = _injectPrelude(bytes, circleId, path);
       contentType = 'text/html; charset=utf-8';
     }
     req.response.statusCode = 200;
     req.response.headers.set(HttpHeaders.contentTypeHeader, contentType);
     req.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    if (isHtml) {
+      // W2-2: circle pages run under the webcli-equivalent CSP.
+      req.response.headers.set(
+          'Content-Security-Policy', _circleContentSecurityPolicy);
+      req.response.headers.set('Referrer-Policy', 'no-referrer');
+    }
     req.response.add(bytes);
     await req.response.close();
   }
@@ -188,6 +283,9 @@ class CircleServer {
     final path = req.uri.queryParameters['path'] ?? '/index.html';
     if (circleId.isEmpty) {
       return _json(req, 400, {'error': 'circle_id required'});
+    }
+    if (!isValidCircleId(circleId)) {
+      return _json(req, 400, {'error': 'invalid circle id'});
     }
     final asset = await _fetch(circleId, path);
     return _json(req, 200, {
@@ -265,11 +363,23 @@ class CircleServer {
   }
 
   Future<void> _hostPage(HttpRequest req, String circleId) async {
-    final path = req.uri.queryParameters['path'] ?? '/index.html';
+    // Defense in depth: _handle already rejected invalid ids, and
+    // the validated base58 charset is inert in every context below —
+    // but each substitution is still escaped for the exact context
+    // it lands in (JS string literal vs HTML attribute), and the
+    // path is percent-encoded per segment, so no substitution can
+    // break out of its string or attribute (W2-2).
+    if (!isValidCircleId(circleId)) {
+      return _json(req, 400, {'error': 'invalid circle id'});
+    }
+    final path = encodeServingPath(
+        req.uri.queryParameters['path'] ?? '/index.html');
     final html = _hostHtml
-        .replaceAll('__TOKEN__', token)
-        .replaceAll('__CIRCLE_ID__', circleId)
-        .replaceAll('__PATH__', path);
+        .replaceAll('__TOKEN_JS__', escapeJsString(token))
+        .replaceAll('__CIRCLE_ID_JS__', escapeJsString(circleId))
+        .replaceAll('__TOKEN_ATTR__', escapeHtmlAttribute(token))
+        .replaceAll('__CIRCLE_ID_ATTR__', escapeHtmlAttribute(circleId))
+        .replaceAll('__PATH_ATTR__', escapeHtmlAttribute(path));
     req.response.statusCode = 200;
     req.response.headers.contentType = ContentType.html;
     req.response.write(html);
@@ -360,7 +470,11 @@ const String _preludeJs = r'''
 /// The host page: an iframe for the circle plus the bridge
 /// dispatcher. Bridge requests are forwarded to the wallet through
 /// the webview's JS handler when embedded, or through POST /bridge
-/// when the page runs in an external browser.
+/// when the page runs in an external browser. The iframe is
+/// sandboxed WITHOUT allow-same-origin (as in the official
+/// client): circle script gets an opaque origin, cannot touch this
+/// page's DOM or the webview's JS handlers, and can only reach the
+/// wallet through the token-checked postMessage protocol below.
 const String _hostHtml = r'''<!doctype html>
 <html>
 <head>
@@ -373,10 +487,10 @@ const String _hostHtml = r'''<!doctype html>
 </style>
 </head>
 <body>
-<iframe id="app" src="/oct/__CIRCLE_ID____PATH__?t=__TOKEN__"></iframe>
+<iframe id="app" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" src="/oct/__CIRCLE_ID_ATTR____PATH_ATTR__?t=__TOKEN_ATTR__"></iframe>
 <script>
-  var TOKEN = '__TOKEN__'
-  var CIRCLE_ID = '__CIRCLE_ID__'
+  var TOKEN = '__TOKEN_JS__'
+  var CIRCLE_ID = '__CIRCLE_ID_JS__'
   var frame = document.getElementById('app')
   function notifyHost(name, value) {
     if (window.flutter_inappwebview) {

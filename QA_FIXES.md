@@ -712,3 +712,31 @@ gained binary file picking with correct content types). The
 wallet-package pages remain for the mobile app. The vault
 lock/setup flow before the IDE loads stays wallet-styled by
 design (shared vault).
+
+## 19. Circle browser isolation + read consent (2026-12-09)
+
+Wave-2 security audit findings W2-2 (Medium) and W2-5 (Low),
+fixed in the wallet package (the Studio shares this webview):
+- W2-2: circle pages are served with a webcli-equivalent CSP;
+  the host iframe is sandboxed WITHOUT allow-same-origin, so
+  circle script runs on an opaque origin and the token-checked
+  postMessage protocol is the only bridge path; host-page
+  substitutions are context-escaped (JS-string vs HTML
+  attribute) and paths percent-encoded per segment; circle
+  ids are validated (^oct[1-9A-HJ-NP-Za-km-z]{44}$) at the
+  server routes, viewUrl, page init and oct:// navigation;
+  shouldOverrideUrlLoading allows only the local server
+  origin (external links get a native leave-dialog / system
+  browser); bridge handlers are registered only while a
+  local circle page is loaded.
+- W2-5: bridge reads are gated per circle+scope for the
+  browser session, mirroring webcli's ensureBridgeGrant
+  (wallet.info / wallet.balance / circle.info / program.read /
+  circle.read); denial returns webcli's refusal and no data.
+  program.call keeps its per-call native confirmation;
+  signing paths unchanged.
+Verified: analyze clean (wallet + studio), studio tests 4/4,
+headless CircleServer probe 18/18 (sandbox/CSP present, a
+hostile path cannot inject markup, invalid ids 400). Not
+device-verified: platform WebView sandbox/handler-removal
+behavior rests on code + the navigation lockdown backstop.

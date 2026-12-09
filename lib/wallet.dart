@@ -2394,14 +2394,30 @@ class WalletController extends ChangeNotifier {
   static const int circleAssetDirectMaxBytes = 2097152;
   static const int circleAssetMaxBytes = 33554432;
 
-  /// webcli's circle_asset_ou_from_b64_len, expressed on raw size.
+  /// Chunk size for split uploads: 64 KiB under the 2 MiB fee
+  /// boundary, so a full chunk prices at the 160000 ou tier instead
+  /// of tipping into the 320000 ou tier the deployed node charges
+  /// for a put of exactly 2 MiB (see circleAssetFeeOu). Chunk
+  /// boundaries are the uploader's choice — the manifest records
+  /// each chunk's path/size/sha256 and readers (our _reassemble in
+  /// circle_server.dart, webcli) concatenate in manifest order.
+  static const int circleAssetChunkBytes = 2097152 - 65536;
+
+  /// webcli's circle_asset_ou_from_b64_len, expressed on raw size,
+  /// with ONE correction against the deployed node (wave-6 live
+  /// evidence, 2026-12-09): a put of exactly 2 MiB is rejected at
+  /// the webcli price with code 113 "fee too low (min: 320000)" —
+  /// the node's 160000 ou tier is strict (< 2 MiB), so the 2 MiB
+  /// boundary below is `<`, not webcli's `<=`. The other tier
+  /// boundaries keep webcli's `<=`: every recorded live put sat
+  /// strictly inside its tier, so no evidence contradicts them.
   static int circleAssetFeeOu(int rawBytes) {
     if (rawBytes <= 4096) return 5000;
     if (rawBytes <= 16384) return 10000;
     if (rawBytes <= 32768) return 20000;
     if (rawBytes <= 131072) return 40000;
     if (rawBytes <= 524288) return 80000;
-    if (rawBytes <= 2097152) return 160000;
+    if (rawBytes < 2097152) return 160000;
     if (rawBytes <= 8388608) return 320000;
     return 640000;
   }
@@ -2564,8 +2580,8 @@ class WalletController extends ChangeNotifier {
     var index = 0;
     for (var offset = 0;
         offset < bytes.length;
-        offset += circleAssetDirectMaxBytes, index++) {
-      final end = min(offset + circleAssetDirectMaxBytes, bytes.length);
+        offset += circleAssetChunkBytes, index++) {
+      final end = min(offset + circleAssetChunkBytes, bytes.length);
       final chunk = Uint8List.sublistView(bytes, offset, end);
       final chunkPath =
           '/.octra/chunks/$digest/${index.toString().padLeft(4, '0')}';

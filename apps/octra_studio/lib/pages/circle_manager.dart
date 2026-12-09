@@ -151,7 +151,7 @@ class _CircleManagerPageState extends State<CircleManagerPage> {
       return;
     }
     final chunks = bytes.length > WalletController.circleAssetDirectMaxBytes
-        ? (bytes.length / WalletController.circleAssetDirectMaxBytes).ceil()
+        ? (bytes.length / WalletController.circleAssetChunkBytes).ceil()
         : 1;
     final fee = WalletController.circleAssetFeeOu(bytes.length) +
         (chunks > 1

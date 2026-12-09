@@ -36,7 +36,25 @@ void main() {
     expect(WalletController.circleAssetFeeOu(4096), 5000);
     expect(WalletController.circleAssetFeeOu(4097), 10000);
     expect(WalletController.circleAssetFeeOu(100000), 40000);
-    expect(WalletController.circleAssetFeeOu(2097152), 160000);
     expect(WalletController.circleAssetFeeOu(3000000), 320000);
+  });
+
+  // Wave-6 live evidence against the deployed node: a put of
+  // exactly 2 MiB is rejected at 160000 ou with code 113
+  // "fee too low (min: 320000)" — the node's 160000 tier is
+  // strict (< 2 MiB), unlike webcli's <= table.
+  test('asset fee at the 2 MiB boundary matches the deployed node', () {
+    expect(WalletController.circleAssetFeeOu(2097151), 160000);
+    expect(WalletController.circleAssetFeeOu(2097152), 320000);
+    expect(WalletController.circleAssetFeeOu(2097153), 320000);
+  });
+
+  test('upload chunk size stays under the 2 MiB fee boundary', () {
+    expect(WalletController.circleAssetChunkBytes,
+        lessThan(WalletController.circleAssetDirectMaxBytes));
+    expect(
+        WalletController.circleAssetFeeOu(
+            WalletController.circleAssetChunkBytes),
+        160000);
   });
 }

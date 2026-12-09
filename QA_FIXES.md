@@ -771,3 +771,36 @@ whose wOCT only the mistyped address could ever claim.
 Verified: flutter analyze clean, eth_address tests pass
 (Keccak + EIP-55 vectors). Not device-verified: the warning
 dialog's presentation rests on code.
+
+## 21. Circle asset fee: 2 MiB boundary + chunk size (2026-12-10)
+
+Wave-6 live test against the deployed devnet build (side
+finding, lab/wave6-devnet.md test 2): a circle asset put of
+exactly 2 MiB (2,097,152 bytes) was rejected at admission with
+code 113, "fee too low (min: 320000)" — the node's 160,000 ou
+tier is strict (< 2 MiB), while our fee table (mirroring
+webcli) priced <= 2 MiB at 160,000. Worse, the chunked-upload
+path split chunks at exactly 2 MiB, so every full chunk of a
+> 2 MiB file was underpriced and the first chunk put was
+rejected.
+- `WalletController.circleAssetFeeOu`: the 2 MiB boundary is
+  now `<` — 2,097,151 B -> 160,000 ou; 2,097,152 B -> 320,000
+  ou, matching the deployed node. The other tier boundaries
+  keep webcli's `<=`: every recorded live put sat strictly
+  inside its tier (12,345 B at 10,000 ou; hosting-run files
+  <= 920 KB at their table tiers), so no evidence contradicts
+  them; only the evidence-contradicted boundary changed.
+- New `WalletController.circleAssetChunkBytes` = 2 MiB -
+  64 KiB (2,031,616): `putCircleAsset` now splits chunks at
+  this size, so a full chunk prices at the intended 160,000
+  ou tier. The manifest/chunk protocol is unchanged — the
+  manifest records each chunk's path/size/sha256 and readers
+  concatenate in manifest order, so chunk boundaries are the
+  uploader's choice. Studio's dry-run fee estimate counts
+  chunks with the same constant.
+- Pinned by test/circle_id_test.dart: fees at 2 MiB-1 /
+  2 MiB / 2 MiB+1 and chunk-size < 2 MiB at the 160,000 tier.
+Verified: flutter analyze clean (wallet + studio), fee/chunk
+tests pass. Not live-verified: no > 2 MiB upload has been run
+against devnet with the new chunk size yet (the wave-6 probe
+itself re-put its chunk 0 at the node's 320,000 minimum).

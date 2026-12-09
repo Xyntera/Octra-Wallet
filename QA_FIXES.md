@@ -740,3 +740,34 @@ headless CircleServer probe 18/18 (sandbox/CSP present, a
 hostile path cannot inject markup, invalid ids 400). Not
 device-verified: platform WebView sandbox/handler-removal
 behavior rests on code + the navigation lockdown backstop.
+
+## 20. Bridge lock recipient: EIP-55 checksum enforcement (2026-12-09)
+
+Wave-3 audit item R-1 (low / hardening): both clients accepted
+any `0x` + 40-hex string as the bridge lock recipient, so a
+single-character typo in an all-lowercase or all-uppercase
+address — spellings that carry no checksum — would lock OCT
+whose wOCT only the mistyped address could ever claim.
+- New `lib/utils/eth_address.dart`: pure-Dart Keccak-256 (no
+  Dart dependency ships Keccak; the native PVAC core's is not
+  exposed) plus EIP-55 `checkEthRecipient` /
+  `toChecksumAddress`. Pinned by `test/eth_address_test.dart`
+  against the canonical Keccak digests and the official EIP-55
+  test vectors.
+- `WalletController.bridgeLockToEth` hard-blocks a mixed-case
+  recipient whose checksum fails ("This address has an invalid
+  checksum — a character is likely wrong. Sending here could
+  lock your OCT permanently.") — in the controller, so the
+  Exchange card, Studio Chain Tools and the agent tools are
+  all covered.
+- The Exchange bridge card additionally warns once before
+  proceeding when the recipient is un-checksummed (single-case),
+  explaining the risk and offering the checksummed spelling of
+  the same address as the default action.
+- The website bridge page got the same validation
+  (octrawallet-landing: `app/bridge/ethAddress.ts` + the
+  EthWallet claim-recipient gate + a checksum-aware
+  `isEthAddress`).
+Verified: flutter analyze clean, eth_address tests pass
+(Keccak + EIP-55 vectors). Not device-verified: the warning
+dialog's presentation rests on code.

@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 import '../rpc.dart';
+import '../utils/eth_address.dart';
 import '../wallet.dart';
 import 'pin_screen.dart';
 import 'brand.dart';
@@ -668,15 +669,69 @@ class _BridgeCardState extends State<_BridgeCard> {
     super.dispose();
   }
 
+  /// One-time warning for an un-checksummed recipient (R-1): the
+  /// typed spelling is all-lowercase or all-uppercase, so it carries
+  /// no EIP-55 checksum and a typo in it is undetectable. Returns
+  /// the address to lock to — the checksummed spelling (same
+  /// address, typo-proof) or the address exactly as typed — or
+  /// null when the user cancels.
+  Future<String?> _confirmUnchecksummedRecipient(String recipient) async {
+    final checksummed = toChecksumAddress(recipient);
+    return showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Address has no checksum'),
+        content: Text(
+          'This address is typed in a single case, so it carries no '
+          'checksum and a typo in it cannot be detected:\n\n'
+          '$recipient\n\n'
+          'If a character is wrong, the locked OCT could only ever '
+          'be claimed by the mistyped address and would be locked '
+          'permanently. The checksummed spelling of the same '
+          'address is:\n\n$checksummed',
+        ),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx, recipient),
+            child: const Text('Proceed as typed'),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, checksummed),
+            child: const Text('Use checksummed address'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _submit() async {
     final ctrl = context.read<WalletController>();
-    final recipient = _recipient.text.trim();
+    var recipient = _recipient.text.trim();
     final amountText = _amount.text.trim();
     // Validate before the PIN prompt so mistakes never cost a PIN entry
     // or an on-chain failure.
     if (!RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(recipient)) {
       _showMessage(context, 'Enter a valid Ethereum address (0x…).');
       return;
+    }
+    // R-1 hardening (wave-3 audit): EIP-55 checksum enforcement.
+    final recipientCheck = checkEthRecipient(recipient);
+    if (recipientCheck == EthRecipientCheck.invalidChecksum) {
+      _showMessage(context,
+          'This address has an invalid checksum — a character is '
+          'likely wrong. Sending here could lock your OCT permanently.');
+      return;
+    }
+    if (recipientCheck == EthRecipientCheck.unchecksummed) {
+      final chosen = await _confirmUnchecksummedRecipient(recipient);
+      if (chosen == null || !mounted) return;
+      recipient = chosen;
+      _recipient.text = chosen;
     }
     final amountRaw = _parseUnits6(amountText);
     if (amountRaw == null || amountRaw <= BigInt.zero) {

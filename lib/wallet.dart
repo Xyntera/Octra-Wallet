@@ -15,6 +15,7 @@ import 'rpc.dart';
 import 'models.dart';
 import 'utils/derivation.dart' as crypto_utils;
 import 'utils/circle_sealed.dart';
+import 'utils/eth_address.dart';
 import 'utils/vault.dart';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -2810,6 +2811,18 @@ class WalletController extends ChangeNotifier {
     final recipient = ethRecipient.trim();
     if (!RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(recipient)) {
       return RpcResponse(0, "Invalid Ethereum address", null);
+    }
+    // R-1 hardening: a mixed-case recipient whose EIP-55 checksum
+    // fails is blocked here — in the controller, so every caller
+    // (Exchange card, Studio Chain Tools, the agent tools) is
+    // covered. Un-checksummed spellings pass this layer; the
+    // interactive UIs warn before submitting.
+    if (checkEthRecipient(recipient) == EthRecipientCheck.invalidChecksum) {
+      return RpcResponse(
+          0,
+          "This address has an invalid checksum — a character is "
+          "likely wrong. Sending here could lock your OCT permanently.",
+          null);
     }
     final raw = _parseUnits(humanAmount, 6);
     if (raw == null || (int.tryParse(raw) ?? 0) <= 0) {

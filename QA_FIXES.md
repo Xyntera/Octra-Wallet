@@ -1008,3 +1008,32 @@ test/rust_core_slice5_test.dart differential-tests calldata,
 the parseUnits quirk table, fees and deploy body both paths.
 NOT verified: CI builds per platform (owed at release pass),
 on-device bridge-back with Rust-built calldata.
+
+## 27. Rust core integration, slice 6: HD derivation (2026-12-14)
+
+SLIP-0010-style Ed25519 derivation (lib/utils/derivation.dart:
+deriveMasterKey / deriveChildKeyEd25519 / derivePath /
+deriveForNetwork) runs in the Rust core when it loads; Dart
+implementations remain the fallback; the three wallet.dart
+call sites untouched. New crate module src/derivation.rs +
+FFI, mirrored in the local octra-core-rust copy; upstream sync
+pending. New dependency ed25519-dalek =2.2.0 (default-features
+off, std only) for the non-hardened child's public-key
+derivation — the crate's first new dep since vendoring;
+library grows ~528 KB -> ~599 KB (Linux .so).
+Byte-compatibility is existential (a different derived key is
+a different wallet): pinned by Dart-generated fixtures in the
+crate's derivation_vectors tests (master, hardened child,
+non-hardened child, deriveForNetwork default/custom/32-byte
+seed) and differential tests both paths incl. 20 randomized
+seeds/parameter sets. Parameter ranges guarded for Dart
+parity (path indices u32, network params 0..2^31-1); anything
+outside takes the Dart path. On any native failure the Dart
+path runs — never a guessed key.
+Verified locally: cargo test 27/27 both crate copies; flutter
+analyze clean (wallet + Studio), Studio tests 4/4; flutter
+test 54/54 with the Rust library loaded and 54/54 without.
+NOT verified: CI builds per platform with the new dependency
+(owed at release pass — dalek pulls curve25519-dalek etc.,
+all pure Rust, no build scripts beyond cfg), on-device
+mnemonic import deriving through Rust.

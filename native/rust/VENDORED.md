@@ -37,3 +37,9 @@ exist publicly — only browser WASM). PVAC remains the C++ core in
 Copy `src/`, `tests/`, `Cargo.toml`, `Cargo.lock` from the upstream
 repo, re-apply the lib-name divergence, update the commit above,
 and run `cargo test --release` here before committing.
+
+- Slice 6 (2026-12-14): added `src/derivation.rs` (HD
+  derivation) + FFI and the crate's first new dependency,
+  `ed25519-dalek =2.2.0` (default-features off, std only).
+  Mirrored in the local octra-core-rust copy; upstream sync
+  pending his push approval.

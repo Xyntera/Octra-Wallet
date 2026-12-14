@@ -5,7 +5,8 @@
 /// Wired surfaces: hash-verified chunk reassembly (slice 1,
 /// security finding (c)), EIP-55 recipient checks and the address
 /// codec (slice 2), sealed-circle crypto (slice 3), vault crypto
-/// (slice 4), tx-building helpers (slice 5).
+/// (slice 4), tx-building helpers (slice 5), HD
+/// derivation (slice 6).
 ///
 /// Loading mirrors the PVAC bridge. `OCTRA_RUST_CORE_LIB` overrides
 /// the library path (tests / local dev). A failed load is NOT fatal:
@@ -111,6 +112,23 @@ typedef _VaultDecryptC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint8>,
 typedef _ParseUnitsC = Pointer<Utf8> Function(Pointer<Utf8>, Uint32);
 typedef _FeeOuC = Int64 Function(Int64);
 typedef _DeployBodyC = Pointer<Utf8> Function(Int32);
+typedef _DeriveMasterC = Int32 Function(
+    Pointer<Uint8>, Size, Pointer<Uint8>, Pointer<Uint8>);
+typedef _DeriveChildC = Int32 Function(
+    Pointer<Uint8>, Pointer<Uint8>, Uint32, Pointer<Uint8>, Pointer<Uint8>);
+typedef _DerivePathC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint32>,
+    Size, Pointer<Uint8>, Pointer<Uint8>);
+typedef _DeriveForNetworkC = Int32 Function(
+    Pointer<Uint8>,
+    Size,
+    Uint32,
+    Uint32,
+    Uint32,
+    Uint32,
+    Uint32,
+    Uint32,
+    Uint32,
+    Pointer<Uint8>);
 
 class OctraRustCore {
   OctraRustCore._(DynamicLibrary lib)
@@ -216,7 +234,22 @@ class OctraRustCore {
             lib.lookupFunction<_FeeOuC, int Function(int)>(
                 'octra_core_program_deploy_base_ou'),
         _circleDeployBody = lib.lookupFunction<_DeployBodyC,
-            Pointer<Utf8> Function(int)>('octra_core_circle_deploy_body');
+            Pointer<Utf8> Function(int)>('octra_core_circle_deploy_body'),
+        _deriveMasterKey = lib.lookupFunction<_DeriveMasterC,
+            int Function(Pointer<Uint8>, int, Pointer<Uint8>,
+                Pointer<Uint8>)>('octra_core_derive_master_key'),
+        _deriveChildKey = lib.lookupFunction<_DeriveChildC,
+            int Function(Pointer<Uint8>, Pointer<Uint8>, int,
+                Pointer<Uint8>, Pointer<Uint8>)>(
+            'octra_core_derive_child_key'),
+        _derivePath = lib.lookupFunction<_DerivePathC,
+            int Function(Pointer<Uint8>, int, Pointer<Uint32>, int,
+                Pointer<Uint8>, Pointer<Uint8>)>(
+            'octra_core_derive_path'),
+        _deriveForNetwork = lib.lookupFunction<_DeriveForNetworkC,
+            int Function(Pointer<Uint8>, int, int, int, int, int, int,
+                int, int, Pointer<Uint8>)>(
+            'octra_core_derive_for_network');
 
   static OctraRustCore? _cached;
   static bool _loadAttempted = false;
@@ -350,6 +383,15 @@ class OctraRustCore {
   final int Function(int) _circleAssetFeeOu;
   final int Function(int) _programDeployBaseOu;
   final Pointer<Utf8> Function(int) _circleDeployBody;
+  final int Function(Pointer<Uint8>, int, Pointer<Uint8>, Pointer<Uint8>)
+      _deriveMasterKey;
+  final int Function(
+      Pointer<Uint8>, Pointer<Uint8>, int, Pointer<Uint8>, Pointer<Uint8>)
+      _deriveChildKey;
+  final int Function(Pointer<Uint8>, int, Pointer<Uint32>, int,
+      Pointer<Uint8>, Pointer<Uint8>) _derivePath;
+  final int Function(Pointer<Uint8>, int, int, int, int, int, int, int,
+      int, Pointer<Uint8>) _deriveForNetwork;
 
   Never _throw(int code) {
     final ptr = _lastError();
@@ -654,4 +696,98 @@ class OctraRustCore {
   /// Circle deploy descriptor JSON (hashed into the circle id).
   String? circleDeployBody(bool sealed) =>
       _takeString(_circleDeployBody(sealed ? 1 : 0));
+
+  // ── HD derivation (slice 6) ───────────────────────────────────
+  // Byte-identical to lib/utils/derivation.dart (fixture-pinned
+  // in the crate). Null on any native failure; callers fall back
+  // to Dart, which must produce the same key.
+
+  /// (privateKey, chainCode) or null.
+  (Uint8List, Uint8List)? deriveMasterKey(Uint8List seed) => using((alloc) {
+        final seedPtr = _copyBytes(seed, alloc);
+        final priv = alloc<Uint8>(32);
+        final chain = alloc<Uint8>(32);
+        final status = _deriveMasterKey(seedPtr, seed.length, priv, chain);
+        if (status != 0) return null;
+        return (
+          Uint8List.fromList(priv.asTypedList(32)),
+          Uint8List.fromList(chain.asTypedList(32))
+        );
+      });
+
+  /// (privateKey, chainCode) or null. Keys must be 32 bytes;
+  /// index must fit u32.
+  (Uint8List, Uint8List)? deriveChildKey(
+          Uint8List parentPrivateKey, Uint8List parentChainCode, int index) =>
+      using((alloc) {
+        if (parentPrivateKey.length != 32 ||
+            parentChainCode.length != 32 ||
+            index < 0 ||
+            index > 0xffffffff) {
+          return null;
+        }
+        final priv = alloc<Uint8>(32);
+        final chain = alloc<Uint8>(32);
+        final status = _deriveChildKey(_copyBytes(parentPrivateKey, alloc),
+            _copyBytes(parentChainCode, alloc), index, priv, chain);
+        if (status != 0) return null;
+        return (
+          Uint8List.fromList(priv.asTypedList(32)),
+          Uint8List.fromList(chain.asTypedList(32))
+        );
+      });
+
+  /// (privateKey, chainCode) or null. Path indices must fit u32.
+  (Uint8List, Uint8List)? derivePath(Uint8List seed, List<int> path) =>
+      using((alloc) {
+        if (path.any((i) => i < 0 || i > 0xffffffff)) return null;
+        final pathPtr = alloc<Uint32>(path.isEmpty ? 1 : path.length);
+        for (var i = 0; i < path.length; i++) {
+          pathPtr[i] = path[i];
+        }
+        final priv = alloc<Uint8>(32);
+        final chain = alloc<Uint8>(32);
+        final status = _derivePath(_copyBytes(seed, alloc), seed.length,
+            pathPtr, path.length, priv, chain);
+        if (status != 0) return null;
+        return (
+          Uint8List.fromList(priv.asTypedList(32)),
+          Uint8List.fromList(chain.asTypedList(32))
+        );
+      });
+
+  /// 32-byte private key or null. Parameters must be in
+  /// 0..2^31-1 (index 0..2^32-1) for Dart parity.
+  Uint8List? deriveForNetwork(
+    Uint8List seed, {
+    required int networkType,
+    required int network,
+    required int contract,
+    required int account,
+    required int index,
+    required int token,
+    required int subnet,
+  }) =>
+      using((alloc) {
+        final params = [networkType, network, contract, account, token, subnet];
+        if (params.any((v) => v < 0 || v > 0x7fffffff) ||
+            index < 0 ||
+            index > 0xffffffff) {
+          return null;
+        }
+        final out = alloc<Uint8>(32);
+        final status = _deriveForNetwork(
+            _copyBytes(seed, alloc),
+            seed.length,
+            networkType,
+            network,
+            contract,
+            account,
+            index,
+            token,
+            subnet,
+            out);
+        if (status != 0) return null;
+        return Uint8List.fromList(out.asTypedList(32));
+      });
 }

@@ -687,6 +687,150 @@ pub extern "C" fn octra_core_circle_deploy_body(sealed: i32) -> *mut c_char {
         .unwrap_or(std::ptr::null_mut())
 }
 
+// ── derivation ──────────────────────────────────────────────────────
+
+/// derive_master_key -> status; writes 32-byte private key and
+/// chain code to caller-allocated outs.
+///
+/// # Safety
+/// Seed valid for its length; outs writable for 32 bytes each.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_derive_master_key(
+    seed: *const u8,
+    seed_len: usize,
+    out_private_key: *mut u8,
+    out_chain_code: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(seed) = bytes(seed, seed_len) else {
+            return -100;
+        };
+        if out_private_key.is_null() || out_chain_code.is_null() {
+            set_last_error("null out argument".into());
+            return -100;
+        }
+        let keys = crate::derivation::derive_master_key(seed);
+        std::ptr::copy_nonoverlapping(keys.private_key.as_ptr(), out_private_key, 32);
+        std::ptr::copy_nonoverlapping(keys.chain_code.as_ptr(), out_chain_code, 32);
+        0
+    }))
+    .unwrap_or(-100)
+}
+
+/// derive_child_key -> status; parent key/chain are 32 bytes
+/// each; outs caller-allocated 32 bytes each.
+///
+/// # Safety
+/// Buffers valid for 32 bytes; outs writable for 32 bytes each.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_derive_child_key(
+    parent_private_key: *const u8,
+    parent_chain_code: *const u8,
+    index: u32,
+    out_private_key: *mut u8,
+    out_chain_code: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Ok(priv_bytes), Ok(chain_bytes)) =
+            (bytes(parent_private_key, 32), bytes(parent_chain_code, 32))
+        else {
+            return -100;
+        };
+        if out_private_key.is_null() || out_chain_code.is_null() {
+            set_last_error("null out argument".into());
+            return -100;
+        }
+        let parent = crate::derivation::Keys {
+            private_key: priv_bytes.try_into().expect("32 bytes"),
+            chain_code: chain_bytes.try_into().expect("32 bytes"),
+        };
+        let keys = crate::derivation::derive_child_key(&parent, index);
+        std::ptr::copy_nonoverlapping(keys.private_key.as_ptr(), out_private_key, 32);
+        std::ptr::copy_nonoverlapping(keys.chain_code.as_ptr(), out_chain_code, 32);
+        0
+    }))
+    .unwrap_or(-100)
+}
+
+/// derive_path -> status; `path` is `path_len` u32 indices.
+///
+/// # Safety
+/// Seed/path valid for their lengths; outs writable 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_derive_path(
+    seed: *const u8,
+    seed_len: usize,
+    path: *const u32,
+    path_len: usize,
+    out_private_key: *mut u8,
+    out_chain_code: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(seed) = bytes(seed, seed_len) else {
+            return -100;
+        };
+        if path_len > 0 && path.is_null() {
+            set_last_error("null path argument".into());
+            return -100;
+        }
+        if out_private_key.is_null() || out_chain_code.is_null() {
+            set_last_error("null out argument".into());
+            return -100;
+        }
+        let path_slice: &[u32] = if path_len == 0 {
+            &[]
+        } else {
+            slice::from_raw_parts(path, path_len)
+        };
+        let keys = crate::derivation::derive_path(seed, path_slice);
+        std::ptr::copy_nonoverlapping(keys.private_key.as_ptr(), out_private_key, 32);
+        std::ptr::copy_nonoverlapping(keys.chain_code.as_ptr(), out_chain_code, 32);
+        0
+    }))
+    .unwrap_or(-100)
+}
+
+/// derive_for_network -> status; writes the 32-byte private key.
+///
+/// # Safety
+/// Seed valid for its length; out writable for 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_derive_for_network(
+    seed: *const u8,
+    seed_len: usize,
+    network_type: u32,
+    network: u32,
+    contract: u32,
+    account: u32,
+    index: u32,
+    token: u32,
+    subnet: u32,
+    out_private_key: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(seed) = bytes(seed, seed_len) else {
+            return -100;
+        };
+        if out_private_key.is_null() {
+            set_last_error("null out argument".into());
+            return -100;
+        }
+        let key = crate::derivation::derive_for_network(
+            seed,
+            network_type,
+            network,
+            contract,
+            account,
+            index,
+            token,
+            subnet,
+        );
+        std::ptr::copy_nonoverlapping(key.as_ptr(), out_private_key, 32);
+        0
+    }))
+    .unwrap_or(-100)
+}
+
 // ── memory ──────────────────────────────────────────────────────────
 
 /// Frees a string returned by this library.

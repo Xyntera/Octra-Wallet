@@ -23,6 +23,7 @@
 
 pub mod address;
 pub mod chunks;
+pub mod derivation;
 pub mod eip55;
 pub mod ffi;
 pub mod sealed;

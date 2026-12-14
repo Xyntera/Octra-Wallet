@@ -16,6 +16,7 @@ import 'rpc.dart';
 import 'models.dart';
 import 'utils/derivation.dart' as crypto_utils;
 import 'utils/circle_sealed.dart';
+import 'utils/ed25519.dart';
 import 'utils/eth_address.dart';
 import 'utils/vault.dart';
 
@@ -1172,9 +1173,8 @@ class WalletController extends ChangeNotifier {
     if (privKeyBytes.length != 32) {
       throw StateError('Invalid private key length');
     }
-    final keyPair = await Ed25519().newKeyPairFromSeed(privKeyBytes);
-    final pubKey = await keyPair.extractPublicKey();
-    return octraAddressFromPubKey(Uint8List.fromList(pubKey.bytes));
+    final pubKey = await ed25519PublicKey(privKeyBytes);
+    return octraAddressFromPubKey(pubKey);
   }
 
   Future<bool> _walletMatchesPrivateKey(Wallet wallet) async {
@@ -4189,19 +4189,13 @@ class WalletController extends ChangeNotifier {
 
   Future<String> _walletPublicKeyBase64(Wallet wallet) async {
     final privKeyBytes = base64Decode(wallet.privateKeyBase64);
-    final keyPair = await Ed25519().newKeyPairFromSeed(privKeyBytes);
-    final pubKey = await keyPair.extractPublicKey();
-    return base64Encode(pubKey.bytes);
+    return base64Encode(await ed25519PublicKey(privKeyBytes));
   }
 
   Future<String> _signMessageBase64(Wallet wallet, String message) async {
     final privKeyBytes = base64Decode(wallet.privateKeyBase64);
-    final keyPair = await Ed25519().newKeyPairFromSeed(privKeyBytes);
-    final signature = await Ed25519().sign(
-      utf8.encode(message),
-      keyPair: keyPair,
-    );
-    return base64Encode(signature.bytes);
+    return base64Encode(
+        await ed25519Sign(privKeyBytes, utf8.encode(message)));
   }
 
   // ── Portfolio ────────────────────────────────────────────────────────────
@@ -4326,10 +4320,8 @@ Future<Map<String, String>?> _processInputWorker(String input) async {
 
     if (privateKeyBytes.length != 32) return null;
 
-    final algorithm = Ed25519();
-    final keyPair = await algorithm.newKeyPairFromSeed(privateKeyBytes);
-    final pubKey = await keyPair.extractPublicKey();
-    final addr = await octraAddressFromPubKey(Uint8List.fromList(pubKey.bytes));
+    final pubKey = await ed25519PublicKey(privateKeyBytes);
+    final addr = await octraAddressFromPubKey(pubKey);
 
     return {
       'address': addr,
@@ -4351,10 +4343,8 @@ Future<Map<String, String>> _deriveAccountWorker(
     account: account,
   );
 
-  final algorithm = Ed25519();
-  final keyPair = await algorithm.newKeyPairFromSeed(privateKeyBytes);
-  final pubKey = await keyPair.extractPublicKey();
-  final addr = await octraAddressFromPubKey(Uint8List.fromList(pubKey.bytes));
+  final pubKey = await ed25519PublicKey(privateKeyBytes);
+  final addr = await octraAddressFromPubKey(pubKey);
 
   return {
     'mnemonic': mnemonic,
@@ -4369,10 +4359,8 @@ Future<Map<String, String>> _generateWalletWorker(dynamic _) async {
   final privateKeyBytes =
       await crypto_utils.deriveForNetwork(Uint8List.fromList(seed));
 
-  final algorithm = Ed25519();
-  final keyPair = await algorithm.newKeyPairFromSeed(privateKeyBytes);
-  final pubKey = await keyPair.extractPublicKey();
-  final addr = await octraAddressFromPubKey(Uint8List.fromList(pubKey.bytes));
+  final pubKey = await ed25519PublicKey(privateKeyBytes);
+  final addr = await octraAddressFromPubKey(pubKey);
 
   return {
     'mnemonic': mnemonic,

@@ -6,7 +6,7 @@
 /// security finding (c)), EIP-55 recipient checks and the address
 /// codec (slice 2), sealed-circle crypto (slice 3), vault crypto
 /// (slice 4), tx-building helpers (slice 5), HD
-/// derivation (slice 6).
+/// derivation (slice 6), Ed25519 (slice 7).
 ///
 /// Loading mirrors the PVAC bridge. `OCTRA_RUST_CORE_LIB` overrides
 /// the library path (tests / local dev). A failed load is NOT fatal:
@@ -118,6 +118,9 @@ typedef _DeriveChildC = Int32 Function(
     Pointer<Uint8>, Pointer<Uint8>, Uint32, Pointer<Uint8>, Pointer<Uint8>);
 typedef _DerivePathC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint32>,
     Size, Pointer<Uint8>, Pointer<Uint8>);
+typedef _Ed25519PubkeyC = Int32 Function(Pointer<Uint8>, Pointer<Uint8>);
+typedef _Ed25519SignC = Int32 Function(
+    Pointer<Uint8>, Pointer<Uint8>, Size, Pointer<Uint8>);
 typedef _DeriveForNetworkC = Int32 Function(
     Pointer<Uint8>,
     Size,
@@ -249,7 +252,13 @@ class OctraRustCore {
         _deriveForNetwork = lib.lookupFunction<_DeriveForNetworkC,
             int Function(Pointer<Uint8>, int, int, int, int, int, int,
                 int, int, Pointer<Uint8>)>(
-            'octra_core_derive_for_network');
+            'octra_core_derive_for_network'),
+        _ed25519PublicKey = lib.lookupFunction<_Ed25519PubkeyC,
+            int Function(Pointer<Uint8>, Pointer<Uint8>)>(
+            'octra_core_ed25519_public_key'),
+        _ed25519Sign = lib.lookupFunction<_Ed25519SignC,
+            int Function(Pointer<Uint8>, Pointer<Uint8>, int,
+                Pointer<Uint8>)>('octra_core_ed25519_sign');
 
   static OctraRustCore? _cached;
   static bool _loadAttempted = false;
@@ -392,6 +401,9 @@ class OctraRustCore {
       Pointer<Uint8>, Pointer<Uint8>) _derivePath;
   final int Function(Pointer<Uint8>, int, int, int, int, int, int, int,
       int, Pointer<Uint8>) _deriveForNetwork;
+  final int Function(Pointer<Uint8>, Pointer<Uint8>) _ed25519PublicKey;
+  final int Function(Pointer<Uint8>, Pointer<Uint8>, int, Pointer<Uint8>)
+      _ed25519Sign;
 
   Never _throw(int code) {
     final ptr = _lastError();
@@ -789,5 +801,30 @@ class OctraRustCore {
             out);
         if (status != 0) return null;
         return Uint8List.fromList(out.asTypedList(32));
+      });
+
+  // ── Ed25519 (slice 7) ─────────────────────────────────────────
+  // Byte-identical to the Dart cryptography package (RFC 8032
+  // deterministic signatures). Null on native failure or a
+  // non-32-byte seed; callers fall back to Dart.
+
+  /// 32-byte public key for a 32-byte seed, or null.
+  Uint8List? ed25519PublicKey(Uint8List seed) => using((alloc) {
+        if (seed.length != 32) return null;
+        final out = alloc<Uint8>(32);
+        final status = _ed25519PublicKey(_copyBytes(seed, alloc), out);
+        if (status != 0) return null;
+        return Uint8List.fromList(out.asTypedList(32));
+      });
+
+  /// 64-byte signature over [message] for a 32-byte seed, or null.
+  Uint8List? ed25519Sign(Uint8List seed, Uint8List message) =>
+      using((alloc) {
+        if (seed.length != 32) return null;
+        final out = alloc<Uint8>(64);
+        final status = _ed25519Sign(_copyBytes(seed, alloc),
+            _copyBytes(message, alloc), message.length, out);
+        if (status != 0) return null;
+        return Uint8List.fromList(out.asTypedList(64));
       });
 }

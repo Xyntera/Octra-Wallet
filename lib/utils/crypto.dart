@@ -4,6 +4,8 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 
+import 'ed25519.dart';
+
 const _saltBalanceV2 = "octra_encrypted_balance_v2";
 const _scryptSalt = "OCTRA_SYMMETRIC_V1";
 final _aes = AesGcm.with256bits();
@@ -105,10 +107,7 @@ Future<Uint8List> deriveSharedSecretForClaim(String myPrivKeyB64, String ephPubK
   // my_pubkey_bytes = sk.verify_key.encode()
   
   final privKeyBytes = base64Decode(myPrivKeyB64);
-  final algorithm = Ed25519();
-  final keyPair = await algorithm.newKeyPairFromSeed(privKeyBytes);
-  final pubKey = await keyPair.extractPublicKey();
-  final myPubKeyBytes = Uint8List.fromList(pubKey.bytes);
+  final myPubKeyBytes = await ed25519PublicKey(privKeyBytes);
   
   final ephPubKeyBytes = base64Decode(ephPubKeyB64);
   

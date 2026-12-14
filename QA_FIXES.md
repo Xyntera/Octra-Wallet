@@ -1037,3 +1037,33 @@ NOT verified: CI builds per platform with the new dependency
 (owed at release pass — dalek pulls curve25519-dalek etc.,
 all pure Rust, no build scripts beyond cfg), on-device
 mnemonic import deriving through Rust.
+
+## 28. Rust core integration, slice 7: Ed25519 signing (2026-12-14)
+
+Ed25519 public-key derivation and signing run in the Rust core
+(ed25519-dalek, added slice 6) when it loads; the Dart
+cryptography package is the fallback. New crate module
+src/ed25519.rs + FFI, mirrored in the local octra-core-rust
+copy; upstream sync pending. New Dart helper
+lib/utils/ed25519.dart (ed25519PublicKey / ed25519Sign) is now
+the single entry point; rewired: signer.dart signTx,
+wallet.dart _deriveAddressFromPrivateKey /
+_walletPublicKeyBase64 / _signMessageBase64 and the three
+inline derivations (import + HD account workers),
+crypto.dart deriveSharedSecretForClaim. No Ed25519() call
+sites remain outside the helper and derivation.dart's Dart
+fallback. RFC 8032 signatures are deterministic, so both
+paths are byte-identical — pinned by Dart-generated fixtures
+in the crate's ed25519_vectors tests and differential tests
+(25 random seeds/messages, empty message, bad-seed-length
+ArgumentError preserved by routing non-32-byte seeds to Dart).
+Assessed and left Dart: lib/utils/crypto.dart client-balance
+crypto (encrypt/decryptClientBalance, decryptPrivateAmount)
+has no call sites — dead legacy code, not wired;
+_canonicalTxJson (slice 5 note); RPC/networking and UI per
+the spike ranking; PVAC stays C++.
+Verified locally: cargo test 28/28 vendored crate; flutter
+analyze clean (wallet + Studio), Studio tests 4/4; flutter
+test 58/58 with the Rust library loaded and 58/58 without.
+NOT verified: CI builds per platform (owed at release pass),
+on-device signing of a real transaction through Rust.

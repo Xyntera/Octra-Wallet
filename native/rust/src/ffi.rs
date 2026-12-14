@@ -831,6 +831,64 @@ pub unsafe extern "C" fn octra_core_derive_for_network(
     .unwrap_or(-100)
 }
 
+// ── ed25519 ─────────────────────────────────────────────────────────
+
+/// ed25519 public_key -> status; seed 32 bytes, out 32 bytes.
+///
+/// # Safety
+/// Seed valid for 32 bytes; out writable for 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_ed25519_public_key(
+    seed: *const u8,
+    out_public_key: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(seed_bytes) = bytes(seed, 32) else {
+            return -100;
+        };
+        if out_public_key.is_null() {
+            set_last_error("null out argument".into());
+            return -100;
+        }
+        let seed: &[u8; 32] = seed_bytes.try_into().expect("32 bytes");
+        let pubkey = crate::ed25519::public_key(seed);
+        std::ptr::copy_nonoverlapping(pubkey.as_ptr(), out_public_key, 32);
+        0
+    }))
+    .unwrap_or(-100)
+}
+
+/// ed25519 sign -> status; seed 32 bytes, out 64 bytes.
+///
+/// # Safety
+/// Seed valid for 32 bytes; message valid for its length; out
+/// writable for 64 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_ed25519_sign(
+    seed: *const u8,
+    message: *const u8,
+    message_len: usize,
+    out_signature: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(seed_bytes) = bytes(seed, 32) else {
+            return -100;
+        };
+        let Ok(message) = bytes(message, message_len) else {
+            return -100;
+        };
+        if out_signature.is_null() {
+            set_last_error("null out argument".into());
+            return -100;
+        }
+        let seed: &[u8; 32] = seed_bytes.try_into().expect("32 bytes");
+        let signature = crate::ed25519::sign(seed, message);
+        std::ptr::copy_nonoverlapping(signature.as_ptr(), out_signature, 64);
+        0
+    }))
+    .unwrap_or(-100)
+}
+
 // ── memory ──────────────────────────────────────────────────────────
 
 /// Frees a string returned by this library.

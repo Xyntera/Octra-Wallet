@@ -38,6 +38,9 @@ jobs:
       - name: Build native PVAC core (portable)
         run: native/cpp/build_linux_release.sh
 
+      - name: Build Rust core (Linux)
+        run: native/rust/build_linux.sh
+
       - name: Smoke test native core
         run: python3 native/cpp/smoke_test.py native/cpp/target/linux/liboctra_core.so
 
@@ -83,6 +86,12 @@ jobs:
       - name: Build native PVAC core DLL
         shell: msys2 {0}
         run: ./native/cpp/build_windows_msys2.sh
+
+      - name: Build Rust core DLL
+        shell: msys2 {0}
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          ./native/rust/build_windows.sh
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -130,6 +139,11 @@ jobs:
       - name: Build native PVAC core dylib
         run: native/cpp/build_macos.sh
 
+      - name: Build Rust core dylib
+        run: |
+          rustup target add aarch64-apple-darwin
+          native/rust/build_macos.sh
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -148,6 +162,8 @@ jobs:
           echo "App bundle: $APP"
           mkdir -p "$APP/Contents/Frameworks"
           cp native/cpp/target/macos/liboctra_core.dylib "$APP/Contents/Frameworks/"
+          cp native/rust/target/macos/liboctra_rust_core.dylib "$APP/Contents/Frameworks/"
+          codesign --force --sign - "$APP/Contents/Frameworks/liboctra_rust_core.dylib"
           codesign --force --sign - "$APP/Contents/Frameworks/liboctra_core.dylib"
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep "$APP"
@@ -162,3 +178,6 @@ jobs:
         with:
           name: octra-wallet-macos-arm64
           path: build/macos/Build/Products/Release/octra-wallet-macos-arm64.zip
+
+
+

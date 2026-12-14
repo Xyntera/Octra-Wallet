@@ -1,0 +1,456 @@
+//! C ABI for the whole crate, suitable for Dart FFI.
+//!
+//! Ownership contract (uniform across every function):
+//! - Input strings: NUL-terminated UTF-8, borrowed for the call.
+//! - Input byte buffers: `(ptr, len)`, borrowed for the call.
+//! - Returned strings/buffers: heap-allocated by Rust; release
+//!   exactly once with `octra_core_free_string` /
+//!   `octra_core_free_bytes(ptr, len)`.
+//! - Status returns: 0 = ok; negative = typed error (table below);
+//!   `octra_core_last_error()` yields a thread-local, Rust-allocated
+//!   message for the most recent failure on this thread (free it
+//!   like any returned string; null if none).
+//! - No panics cross the boundary (catch_unwind everywhere).
+//!
+//! Error codes:
+//! - sealed: -1 incomplete metadata, -2 invalid envelope,
+//!   -3 decrypt failed (wrong passphrase), -4 invalid payload,
+//!   -5 integrity check failed
+//! - chunks: -10 manifest parse, -11 unsupported format,
+//!   -12 unsupported encoding, -13 chunk count mismatch,
+//!   -14 chunk size mismatch, -15 chunk hash mismatch,
+//!   -16 total size mismatch, -17 total hash mismatch
+//! - address: -20 empty input, -21 invalid base58 character
+//! - generic: -100 null/invalid argument, -101 invalid UTF-8
+
+use std::cell::RefCell;
+use std::ffi::{c_char, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::slice;
+
+use crate::address::AddressError;
+use crate::chunks::ChunkError;
+use crate::sealed::SealedError;
+
+thread_local! {
+    static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn set_last_error(msg: String) {
+    LAST_ERROR.with(|e| *e.borrow_mut() = Some(msg));
+}
+
+/// Most recent error message on this thread, or null. Free with
+/// `octra_core_free_string`.
+#[no_mangle]
+pub extern "C" fn octra_core_last_error() -> *mut c_char {
+    let msg = LAST_ERROR.with(|e| e.borrow_mut().take());
+    match msg {
+        Some(m) => leak_string(m),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `ptr` must be a valid NUL-terminated C string or null.
+unsafe fn cstr<'a>(ptr: *const c_char) -> Result<&'a str, i32> {
+    if ptr.is_null() {
+        set_last_error("null string argument".into());
+        return Err(-100);
+    }
+    CStr::from_ptr(ptr).to_str().map_err(|_| {
+        set_last_error("invalid UTF-8 in string argument".into());
+        -101
+    })
+}
+
+/// # Safety
+/// `ptr` must be valid for `len` bytes, or null when `len == 0`.
+unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], i32> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() {
+        set_last_error("null buffer argument".into());
+        return Err(-100);
+    }
+    Ok(slice::from_raw_parts(ptr, len))
+}
+
+fn leak_string(s: String) -> *mut c_char {
+    // All outputs are hex/base64/addresses or our own messages —
+    // none contain NUL. Fall back to empty string rather than panic.
+    CString::new(s)
+        .unwrap_or_else(|_| CString::new("").expect("empty CString"))
+        .into_raw()
+}
+
+fn leak_bytes(b: Vec<u8>, out_len: *mut usize) -> *mut u8 {
+    let boxed = b.into_boxed_slice();
+    let len = boxed.len();
+    let ptr = Box::leak(boxed).as_mut_ptr();
+    if !out_len.is_null() {
+        unsafe { *out_len = len };
+    }
+    ptr
+}
+
+fn sealed_code(e: &SealedError) -> i32 {
+    set_last_error(e.to_string());
+    match e {
+        SealedError::IncompleteMetadata => -1,
+        SealedError::InvalidEnvelope => -2,
+        SealedError::DecryptFailed => -3,
+        SealedError::InvalidPayload => -4,
+        SealedError::IntegrityFailed => -5,
+    }
+}
+
+fn chunk_code(e: &ChunkError) -> i32 {
+    set_last_error(e.to_string());
+    match e {
+        ChunkError::ManifestParse(_) => -10,
+        ChunkError::UnsupportedFormat(_) => -11,
+        ChunkError::UnsupportedEncoding(_) => -12,
+        ChunkError::ChunkCountMismatch { .. } => -13,
+        ChunkError::ChunkSizeMismatch { .. } => -14,
+        ChunkError::ChunkHashMismatch { .. } => -15,
+        ChunkError::TotalSizeMismatch { .. } => -16,
+        ChunkError::TotalHashMismatch { .. } => -17,
+    }
+}
+
+fn address_code(e: &AddressError) -> i32 {
+    set_last_error(e.to_string());
+    match e {
+        AddressError::EmptyInput => -20,
+        AddressError::InvalidCharacter(_) => -21,
+    }
+}
+
+// ── sealed ──────────────────────────────────────────────────────────
+
+/// circle_resource_key -> hex string or null.
+///
+/// # Safety
+/// Valid C strings or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_sealed_resource_key(
+    circle_id: *const c_char,
+    path: *const c_char,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Ok(cid), Ok(p)) = (cstr(circle_id), cstr(path)) else {
+            return std::ptr::null_mut();
+        };
+        leak_string(crate::sealed::circle_resource_key(cid, p))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// seal -> status; on success both out strings are Rust-allocated.
+///
+/// # Safety
+/// Valid C strings; plaintext valid for its length; outs writable.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_sealed_seal(
+    circle_id: *const c_char,
+    key_id: *const c_char,
+    passphrase: *const c_char,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    padding_class: *const c_char,
+    out_ciphertext_b64: *mut *mut c_char,
+    out_plaintext_hash: *mut *mut c_char,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Ok(cid), Ok(kid), Ok(pass), Ok(pad)) = (
+            cstr(circle_id),
+            cstr(key_id),
+            cstr(passphrase),
+            cstr(padding_class),
+        ) else {
+            return -100;
+        };
+        let Ok(pt) = bytes(plaintext, plaintext_len) else {
+            return -100;
+        };
+        let (b64, hash) = crate::sealed::seal(cid, kid, pass, pt, pad);
+        if !out_ciphertext_b64.is_null() {
+            *out_ciphertext_b64 = leak_string(b64);
+        }
+        if !out_plaintext_hash.is_null() {
+            *out_plaintext_hash = leak_string(hash);
+        }
+        0
+    }))
+    .unwrap_or(-100)
+}
+
+/// unseal -> status; on success out buffer is Rust-allocated.
+///
+/// # Safety
+/// Valid C strings; outs writable.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_sealed_unseal(
+    circle_id: *const c_char,
+    key_id: *const c_char,
+    passphrase: *const c_char,
+    ciphertext_b64: *const c_char,
+    expected_hash: *const c_char,
+    out_plaintext: *mut *mut u8,
+    out_plaintext_len: *mut usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Ok(cid), Ok(kid), Ok(pass), Ok(b64), Ok(hash)) = (
+            cstr(circle_id),
+            cstr(key_id),
+            cstr(passphrase),
+            cstr(ciphertext_b64),
+            cstr(expected_hash),
+        ) else {
+            return -100;
+        };
+        match crate::sealed::unseal(cid, kid, pass, b64, hash) {
+            Ok(pt) => {
+                let ptr = leak_bytes(pt, out_plaintext_len);
+                if !out_plaintext.is_null() {
+                    *out_plaintext = ptr;
+                }
+                0
+            }
+            Err(e) => sealed_code(&e),
+        }
+    }))
+    .unwrap_or(-100)
+}
+
+// ── address ─────────────────────────────────────────────────────────
+
+/// base58_encode -> string or null (empty input is an error,
+/// matching Dart).
+///
+/// # Safety
+/// Buffer valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_base58_encode(
+    data: *const u8,
+    data_len: usize,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(data) = bytes(data, data_len) else {
+            return std::ptr::null_mut();
+        };
+        match crate::address::base58_encode(data) {
+            Ok(s) => leak_string(s),
+            Err(e) => {
+                address_code(&e);
+                std::ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// base58_decode -> status; on success out buffer is Rust-allocated.
+///
+/// # Safety
+/// Valid C string; outs writable.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_base58_decode(
+    s: *const c_char,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(s) = cstr(s) else { return -100 };
+        match crate::address::base58_decode(s) {
+            Ok(b) => {
+                let ptr = leak_bytes(b, out_len);
+                if !out.is_null() {
+                    *out = ptr;
+                }
+                0
+            }
+            Err(e) => address_code(&e),
+        }
+    }))
+    .unwrap_or(-100)
+}
+
+/// address_from_pubkey -> "oct..." string or null.
+///
+/// # Safety
+/// Buffer valid for its length.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_address_from_pubkey(
+    pubkey: *const u8,
+    pubkey_len: usize,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(pk) = bytes(pubkey, pubkey_len) else {
+            return std::ptr::null_mut();
+        };
+        leak_string(crate::address::address_from_pubkey(pk))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// is_valid_circle_id -> 1/0.
+///
+/// # Safety
+/// Valid C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_is_valid_circle_id(id: *const c_char) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| match cstr(id) {
+        Ok(id) => crate::address::is_valid_circle_id(id) as i32,
+        Err(_) => 0,
+    }))
+    .unwrap_or(0)
+}
+
+/// is_plausible_address (wallet's loose check) -> 1/0.
+///
+/// # Safety
+/// Valid C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_is_plausible_address(address: *const c_char) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| match cstr(address) {
+        Ok(a) => crate::address::is_plausible_address(a) as i32,
+        Err(_) => 0,
+    }))
+    .unwrap_or(0)
+}
+
+/// derive_circle_id -> "oct..." string or null.
+///
+/// # Safety
+/// Valid C strings or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_derive_circle_id(
+    owner_address: *const c_char,
+    deploy_nonce: u64,
+    deploy_body: *const c_char,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Ok(owner), Ok(body)) = (cstr(owner_address), cstr(deploy_body)) else {
+            return std::ptr::null_mut();
+        };
+        leak_string(crate::address::derive_circle_id(owner, deploy_nonce, body))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+// ── eip55 ───────────────────────────────────────────────────────────
+
+/// check_eth_recipient -> 0 valid, 1 invalid format,
+/// 2 invalid checksum, 3 unchecksummed.
+///
+/// # Safety
+/// Valid C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_check_eth_recipient(address: *const c_char) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| match cstr(address) {
+        Ok(a) => crate::eip55::check_eth_recipient(a) as i32,
+        Err(_) => 1,
+    }))
+    .unwrap_or(1)
+}
+
+/// to_checksum_address -> checksummed string or null on bad format.
+///
+/// # Safety
+/// Valid C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_to_checksum_address(
+    address: *const c_char,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(a) = cstr(address) else {
+            return std::ptr::null_mut();
+        };
+        match crate::eip55::to_checksum_address(a) {
+            Ok(s) => leak_string(s),
+            Err(()) => {
+                set_last_error(format!("Invalid Ethereum address: {a}"));
+                std::ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+// ── chunks ──────────────────────────────────────────────────────────
+
+/// reassemble_verified -> status; on success out buffer is
+/// Rust-allocated. `chunk_ptrs`/`chunk_lens` are parallel arrays of
+/// `chunk_count` entries, in manifest order.
+///
+/// # Safety
+/// Manifest buffer valid for its length; chunk arrays valid for
+/// `chunk_count` entries; each chunk buffer valid for its length;
+/// outs writable.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_chunks_reassemble(
+    manifest_json: *const u8,
+    manifest_len: usize,
+    chunk_ptrs: *const *const u8,
+    chunk_lens: *const usize,
+    chunk_count: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(manifest_bytes) = bytes(manifest_json, manifest_len) else {
+            return -100;
+        };
+        if chunk_count > 0 && (chunk_ptrs.is_null() || chunk_lens.is_null()) {
+            set_last_error("null chunk array argument".into());
+            return -100;
+        }
+        let mut chunks: Vec<&[u8]> = Vec::with_capacity(chunk_count);
+        for i in 0..chunk_count {
+            let ptr = *chunk_ptrs.add(i);
+            let len = *chunk_lens.add(i);
+            match bytes(ptr, len) {
+                Ok(b) => chunks.push(b),
+                Err(code) => return code,
+            }
+        }
+        match crate::chunks::reassemble_from_json(manifest_bytes, &chunks) {
+            Ok(data) => {
+                let ptr = leak_bytes(data, out_len);
+                if !out.is_null() {
+                    *out = ptr;
+                }
+                0
+            }
+            Err(e) => chunk_code(&e),
+        }
+    }))
+    .unwrap_or(-100)
+}
+
+// ── memory ──────────────────────────────────────────────────────────
+
+/// Frees a string returned by this library.
+///
+/// # Safety
+/// `ptr` must come from this library, freed at most once.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        drop(CString::from_raw(ptr));
+    }
+}
+
+/// Frees a byte buffer returned by this library.
+///
+/// # Safety
+/// `ptr`/`len` must come from this library, freed at most once.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_free_bytes(ptr: *mut u8, len: usize) {
+    if !ptr.is_null() {
+        drop(Box::from_raw(slice::from_raw_parts_mut(ptr, len)));
+    }
+}

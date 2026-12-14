@@ -804,3 +804,42 @@ Verified: flutter analyze clean (wallet + studio), fee/chunk
 tests pass. Not live-verified: no > 2 MiB upload has been run
 against devnet with the new chunk size yet (the wave-6 probe
 itself re-put its chunk 0 at the node's 320,000 minimum).
+
+## 22. Rust core integration, slice 1: hash-verified chunks (2026-12-14)
+
+The `octra-core` Rust crate (standalone repo
+Xyntera/octra-core-rust @ 05cb3605) is vendored into `native/rust/`,
+replacing the dormant 149-line pvac-rs FFI scaffold (pvac-rs source
+does not exist publicly; PVAC stays C++). See
+`native/rust/VENDORED.md` for provenance and divergences — notably
+the library builds as `liboctra_rust_core.*` so it cannot collide
+with the C++ PVAC `liboctra_core.*` in jniLibs/bundles.
+- Chunks only is wired: `lib/circle_server.dart` `_reassemble` now
+  verifies chunk count, every chunk's size + SHA-256, total size
+  and total SHA-256 before serving (security finding (c): the old
+  length-only check passed a flipped-byte chunk under a
+  correct-hash manifest — wave-6 case now rejected with a precise
+  error, never partial output).
+- Primary path: Rust core via FFI (`lib/native/octra_rust_core.dart`).
+  Fallback: if the native library cannot load, the Dart
+  implementation in `lib/utils/chunk_reassembly.dart` performs the
+  SAME hash verification (package:crypto) and logs a warning — the
+  security property does not depend on the native library loading.
+  A native verification failure is final, never retried via fallback.
+- Build wiring: `native/rust/build_{android,linux,macos,windows,
+  ios}.sh`; Android Gradle task `buildOctraRustCore` (opt-in
+  `-PoctraRustCore=true` locally; CI runs the script directly);
+  Linux/Windows CMake (wallet + OctraStudio) bundles the library
+  when present; release/desktop/mobile workflows build it beside
+  the C++ core (macOS dylib copied into Frameworks + re-signed).
+  Sealed/address/eip55 modules are in the crate but NOT wired —
+  Dart call sites unchanged (next slices).
+Verified locally: cargo test 20/20; host .so built; flutter
+analyze clean; test/chunk_reassembly_test.dart 5/5 with the Rust
+library loaded AND 5/5 with it forced absent (fallback parity),
+incl. the wave-6 flipped-byte case through the Dart API.
+NOT verified: CI builds per platform (this commit is [skip ci] per
+standing discipline — CI verification is owed at the release pass,
+especially the Windows MSYS2 cargo step and macOS bundle copy),
+and on-device chunked-asset fetch. If a platform's library is
+missing in a build, the Dart fallback keeps verification intact.

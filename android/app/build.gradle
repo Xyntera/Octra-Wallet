@@ -54,3 +54,18 @@ android {
 flutter {
     source = "../.."
 }
+
+// Rust core (native/rust, vendored octra-core): builds
+// liboctra_rust_core.so for all three ABIs into jniLibs via cargo.
+// Opt-in for local builds (-PoctraRustCore=true) so machines without
+// a Rust toolchain still build — the app falls back to the
+// hash-verifying Dart chunk reassembly when the library is absent.
+// CI runs native/rust/build_android.sh directly (see workflows).
+tasks.register("buildOctraRustCore", Exec) {
+    workingDir = rootProject.projectDir.parentFile
+    commandLine "bash", "native/rust/build_android.sh"
+    onlyIf { project.hasProperty("octraRustCore") }
+}
+tasks.named("preBuild") {
+    dependsOn("buildOctraRustCore")
+}

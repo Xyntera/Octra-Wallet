@@ -1,8 +1,31 @@
 [package]
-name = "octra_core"
+name = "octra-core"
 version = "0.1.0"
 edition = "2021"
+description = "Octra Wallet core library: sealed-circle crypto, address codec, EIP-55, hash-verified chunk reassembly. Byte-compatible with the Dart implementation / webcli."
+license = "GPL-2.0-only"
 
 [lib]
-name = "octra_core"
-crate-type = ["cdylib", "staticlib"]
+# NOTE: lib name deliberately differs from the upstream crate
+# (octra_core) — the C++ PVAC core already ships as
+# liboctra_core.so/.dylib/octra_core.dll, so the Rust library must
+# not collide with it in jniLibs / app bundles. See VENDORED.md.
+name = "octra_rust_core"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+aes-gcm = "=0.10.3"
+pbkdf2 = "=0.12.2"
+hmac = "=0.12.1"
+sha2 = "=0.10.8"
+sha3 = "=0.10.8"
+base64 = "=0.22.1"
+rand = "=0.8.5"
+serde = { version = "=1.0.219", features = ["derive"] }
+serde_json = "=1.0.140"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

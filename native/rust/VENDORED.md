@@ -1,0 +1,29 @@
+# Vendored: octra-core-rust
+
+This crate is vendored from the standalone repo
+**Xyntera/octra-core-rust** at commit
+`05cb3605530ba8c30bce7f952496c78bbfee563f` (2026-12-14).
+
+It replaces the dormant 149-line FFI scaffold that previously lived
+in `native/rust/` (a placeholder for a `pvac-rs` crate that does not
+exist publicly — only browser WASM). PVAC remains the C++ core in
+`native/cpp/`.
+
+## Local divergences from upstream
+
+- `Cargo.toml`: `[lib] name = "octra_rust_core"` (upstream default
+  `octra_core`) so the built library is
+  `liboctra_rust_core.so` / `.dylib` / `octra_rust_core.dll` and
+  cannot collide with the C++ PVAC `liboctra_core.*` in Android
+  jniLibs or desktop bundles. FFI symbol names are unchanged
+  (`octra_core_*`); they are resolved per-library handle.
+- Build scripts (`build_*.sh`) are wallet-repo glue, not upstream.
+- `dart/octra_core.dart`, `examples/`, `tools/`, `SPIKE.md` from
+  upstream are not vendored; the Dart binding lives in
+  `lib/native/octra_rust_core.dart` (chunks surface only, for now).
+
+## Syncing
+
+Copy `src/`, `tests/`, `Cargo.toml`, `Cargo.lock` from the upstream
+repo, re-apply the lib-name divergence, update the commit above,
+and run `cargo test --release` here before committing.

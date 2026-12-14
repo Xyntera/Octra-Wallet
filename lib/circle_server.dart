@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'utils/chunk_reassembly.dart';
+
 /// One fetched circle resource: raw bytes plus the content type the
 /// node reported (may be empty; the server guesses from the path).
 typedef CircleAsset = ({Uint8List bytes, String contentType, bool sealed});
@@ -233,23 +235,23 @@ class CircleServer {
   /// Large assets (> 2 MiB) are stored as a manifest plus chunk
   /// resources under `/.octra/chunks/<sha256>/<index>`; stitch them
   /// back together in order (same layout the official client uses).
+  ///
+  /// Hash-verified (security finding (c)): every chunk's size and
+  /// SHA-256, the total size, and the total SHA-256 are checked
+  /// against the manifest before any bytes are served — via the
+  /// Rust core when it loads, otherwise the equally-verifying Dart
+  /// implementation. A mismatch throws and the asset is not served.
   Future<CircleAsset> _reassemble(String circleId, CircleAsset manifestAsset) async {
-    final manifest =
-        jsonDecode(utf8.decode(manifestAsset.bytes)) as Map<String, dynamic>;
-    final chunks = (manifest['chunks'] as List).cast<Map<String, dynamic>>();
-    final builder = BytesBuilder(copy: false);
-    for (final chunk in chunks) {
-      final part = await _fetchAsset(circleId, chunk['path'].toString());
-      builder.add(part.bytes);
+    final manifest = parseChunkManifest(manifestAsset.bytes);
+    final parts = <Uint8List>[];
+    for (final chunk in manifest.chunks) {
+      final part = await _fetchAsset(circleId, chunk.path);
+      parts.add(part.bytes);
     }
-    final bytes = builder.takeBytes();
-    final declared = int.tryParse(manifest['size_bytes']?.toString() ?? '');
-    if (declared != null && declared != bytes.length) {
-      throw StateError('A chunked circle resource was incomplete.');
-    }
+    final bytes = reassembleChunksVerified(manifestAsset.bytes, parts);
     return (
       bytes: bytes,
-      contentType: (manifest['content_type'] ?? '').toString(),
+      contentType: manifest.contentType,
       sealed: manifestAsset.sealed,
     );
   }

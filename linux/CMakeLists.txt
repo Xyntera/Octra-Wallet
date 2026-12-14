@@ -118,6 +118,15 @@ if(EXISTS "${OCTRA_CORE_LIB}")
     COMPONENT Runtime)
 endif()
 
+# Bundle the Rust core (hash-verified chunk reassembly) when built
+# (native/rust/build_linux.sh). Absent library = Dart fallback.
+set(OCTRA_RUST_CORE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../native/rust/target/linux/liboctra_rust_core.so")
+if(EXISTS "${OCTRA_RUST_CORE_LIB}")
+  install(FILES "${OCTRA_RUST_CORE_LIB}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

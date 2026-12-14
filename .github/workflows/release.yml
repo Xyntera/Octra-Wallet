@@ -69,6 +69,14 @@ jobs:
           source native/cpp/target/openssl-android/env.sh
           native/cpp/build_android.sh
 
+      - name: Build Android Rust core
+        env:
+          ANDROID_HOST_TAG: linux-x86_64
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          native/rust/build_android.sh
+
       - name: Install Flutter dependencies
         run: flutter pub get
 
@@ -120,6 +128,9 @@ jobs:
 
       - name: Build native PVAC core (portable)
         run: native/cpp/build_linux_release.sh
+
+      - name: Build Rust core (Linux)
+        run: native/rust/build_linux.sh
 
       - name: Smoke test native core
         run: python3 native/cpp/smoke_test.py native/cpp/target/linux/liboctra_core.so
@@ -217,6 +228,12 @@ jobs:
         shell: msys2 {0}
         run: ./native/cpp/build_windows_msys2.sh
 
+      - name: Build Rust core DLL
+        shell: msys2 {0}
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          ./native/rust/build_windows.sh
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -284,6 +301,11 @@ jobs:
       - name: Build native PVAC core dylib
         run: native/cpp/build_macos.sh
 
+      - name: Build Rust core dylib
+        run: |
+          rustup target add aarch64-apple-darwin
+          native/rust/build_macos.sh
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -302,6 +324,8 @@ jobs:
           APP=$(ls -d build/macos/Build/Products/Release/*.app | head -1)
           mkdir -p "$APP/Contents/Frameworks"
           cp native/cpp/target/macos/liboctra_core.dylib "$APP/Contents/Frameworks/"
+          cp native/rust/target/macos/liboctra_rust_core.dylib "$APP/Contents/Frameworks/"
+          codesign --force --sign - "$APP/Contents/Frameworks/liboctra_rust_core.dylib"
           codesign --force --sign - "$APP/Contents/Frameworks/liboctra_core.dylib"
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep "$APP"
@@ -351,6 +375,12 @@ jobs:
       - name: Build native PVAC core DLL
         shell: msys2 {0}
         run: ./native/cpp/build_windows_msys2.sh
+
+      - name: Build Rust core DLL
+        shell: msys2 {0}
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          ./native/rust/build_windows.sh
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -434,6 +464,9 @@ jobs:
 
       - name: Build native PVAC core (portable)
         run: native/cpp/build_linux_release.sh
+
+      - name: Build Rust core (Linux)
+        run: native/rust/build_linux.sh
 
       - name: Install Flutter dependencies
         working-directory: apps/octra_studio
@@ -526,6 +559,11 @@ jobs:
       - name: Build native PVAC core dylib
         run: native/cpp/build_macos.sh
 
+      - name: Build Rust core dylib
+        run: |
+          rustup target add aarch64-apple-darwin
+          native/rust/build_macos.sh
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -547,6 +585,8 @@ jobs:
           APP=$(ls -d build/macos/Build/Products/Release/*.app | head -1)
           mkdir -p "$APP/Contents/Frameworks"
           cp ../../native/cpp/target/macos/liboctra_core.dylib "$APP/Contents/Frameworks/"
+          cp ../../native/rust/target/macos/liboctra_rust_core.dylib "$APP/Contents/Frameworks/"
+          codesign --force --sign - "$APP/Contents/Frameworks/liboctra_rust_core.dylib"
           codesign --force --sign - "$APP/Contents/Frameworks/liboctra_core.dylib"
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep "$APP"
@@ -672,3 +712,7 @@ jobs:
           generate_release_notes: ${{ env.NOTES_PATH == '' }}
           prerelease: ${{ contains(env.RELEASE_TAG, '-beta') || contains(env.RELEASE_TAG, '-alpha') || contains(env.RELEASE_TAG, '-rc') }}
           files: dist/*
+
+
+
+

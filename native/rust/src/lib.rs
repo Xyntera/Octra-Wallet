@@ -26,4 +26,5 @@ pub mod chunks;
 pub mod eip55;
 pub mod ffi;
 pub mod sealed;
+pub mod tx;
 pub mod vault;

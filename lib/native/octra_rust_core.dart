@@ -5,7 +5,7 @@
 /// Wired surfaces: hash-verified chunk reassembly (slice 1,
 /// security finding (c)), EIP-55 recipient checks and the address
 /// codec (slice 2), sealed-circle crypto (slice 3), vault crypto
-/// (slice 4).
+/// (slice 4), tx-building helpers (slice 5).
 ///
 /// Loading mirrors the PVAC bridge. `OCTRA_RUST_CORE_LIB` overrides
 /// the library path (tests / local dev). A failed load is NOT fatal:
@@ -108,6 +108,9 @@ typedef _VaultEncryptC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint8>,
     Size, Pointer<Uint8>, Pointer<Pointer<Uint8>>, Pointer<Size>);
 typedef _VaultDecryptC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint8>,
     Size, Pointer<Pointer<Uint8>>, Pointer<Size>);
+typedef _ParseUnitsC = Pointer<Utf8> Function(Pointer<Utf8>, Uint32);
+typedef _FeeOuC = Int64 Function(Int64);
+typedef _DeployBodyC = Pointer<Utf8> Function(Int32);
 
 class OctraRustCore {
   OctraRustCore._(DynamicLibrary lib)
@@ -197,7 +200,23 @@ class OctraRustCore {
             _VaultDecryptC,
             int Function(Pointer<Uint8>, int, Pointer<Uint8>, int,
                 Pointer<Pointer<Uint8>>, Pointer<Size>)>(
-            'octra_core_vault_decrypt');
+            'octra_core_vault_decrypt'),
+        _parseUnits = lib.lookupFunction<_ParseUnitsC,
+            Pointer<Utf8> Function(Pointer<Utf8>, int)>(
+            'octra_core_parse_units'),
+        _bridgeApproveCalldata = lib.lookupFunction<_StringToStringC,
+            Pointer<Utf8> Function(Pointer<Utf8>)>(
+            'octra_core_bridge_back_approve_calldata'),
+        _bridgeBurnCalldata = lib.lookupFunction<_SealedResourceKeyC,
+            Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(
+            'octra_core_bridge_back_burn_calldata'),
+        _circleAssetFeeOu = lib.lookupFunction<_FeeOuC, int Function(int)>(
+            'octra_core_circle_asset_fee_ou'),
+        _programDeployBaseOu =
+            lib.lookupFunction<_FeeOuC, int Function(int)>(
+                'octra_core_program_deploy_base_ou'),
+        _circleDeployBody = lib.lookupFunction<_DeployBodyC,
+            Pointer<Utf8> Function(int)>('octra_core_circle_deploy_body');
 
   static OctraRustCore? _cached;
   static bool _loadAttempted = false;
@@ -324,6 +343,13 @@ class OctraRustCore {
       Pointer<Pointer<Uint8>>, Pointer<Size>) _vaultEncrypt;
   final int Function(Pointer<Uint8>, int, Pointer<Uint8>, int,
       Pointer<Pointer<Uint8>>, Pointer<Size>) _vaultDecrypt;
+  final Pointer<Utf8> Function(Pointer<Utf8>, int) _parseUnits;
+  final Pointer<Utf8> Function(Pointer<Utf8>) _bridgeApproveCalldata;
+  final Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)
+      _bridgeBurnCalldata;
+  final int Function(int) _circleAssetFeeOu;
+  final int Function(int) _programDeployBaseOu;
+  final Pointer<Utf8> Function(int) _circleDeployBody;
 
   Never _throw(int code) {
     final ptr = _lastError();
@@ -596,4 +622,36 @@ class OctraRustCore {
         _freeBytes(out.value, outLen.value);
         return result;
       });
+
+  /// Human decimal amount -> raw integer units string, Dart
+  /// `_parseUnits` semantics exactly (non-digits stripped,
+  /// fraction truncated). Null on bad input.
+  String? parseUnits(String humanAmount, int decimals) => using((alloc) =>
+      _takeString(
+          _parseUnits(humanAmount.toNativeUtf8(allocator: alloc), decimals)));
+
+  /// ERC-20 approve calldata for the bridge burn ('' on bad
+  /// amount, null only if the argument cannot cross the ABI).
+  String? bridgeBackApproveCalldata(String humanAmount) =>
+      _stringArg(humanAmount, _bridgeApproveCalldata);
+
+  /// Bridge burn calldata, ABI (string, uint) ('' on bad input,
+  /// null only if an argument cannot cross the ABI). Recipient
+  /// must be ASCII for Dart parity (see crate docs).
+  String? bridgeBackBurnCalldata(String octraRecipient, String humanAmount) =>
+      using((alloc) => _takeString(_bridgeBurnCalldata(
+            octraRecipient.toNativeUtf8(allocator: alloc),
+            humanAmount.toNativeUtf8(allocator: alloc),
+          )));
+
+  /// Circle asset put fee in ou for a raw size (wave-6 table).
+  int circleAssetFeeOu(int rawBytes) => _circleAssetFeeOu(rawBytes);
+
+  /// Program deploy base fee in ou for a payload size.
+  int programDeployBaseOu(int payloadSize) =>
+      _programDeployBaseOu(payloadSize);
+
+  /// Circle deploy descriptor JSON (hashed into the circle id).
+  String? circleDeployBody(bool sealed) =>
+      _takeString(_circleDeployBody(sealed ? 1 : 0));
 }

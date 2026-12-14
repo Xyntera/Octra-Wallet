@@ -607,6 +607,86 @@ pub unsafe extern "C" fn octra_core_vault_decrypt(
     .unwrap_or(-100)
 }
 
+// ── tx helpers ──────────────────────────────────────────────────────
+
+/// parse_units -> raw-units string or null on bad input.
+///
+/// # Safety
+/// Valid C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_parse_units(
+    human_amount: *const c_char,
+    decimals: u32,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(amount) = cstr(human_amount) else {
+            return std::ptr::null_mut();
+        };
+        match crate::tx::parse_units(amount, decimals) {
+            Some(raw) => leak_string(raw),
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// bridge_back_approve_calldata -> calldata string ("" on bad
+/// amount) or null on bad argument.
+///
+/// # Safety
+/// Valid C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_bridge_back_approve_calldata(
+    human_amount: *const c_char,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(amount) = cstr(human_amount) else {
+            return std::ptr::null_mut();
+        };
+        leak_string(crate::tx::bridge_back_approve_calldata(amount))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// bridge_back_burn_calldata -> calldata string ("" on bad input)
+/// or null on bad argument.
+///
+/// # Safety
+/// Valid C strings or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_bridge_back_burn_calldata(
+    octra_recipient: *const c_char,
+    human_amount: *const c_char,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Ok(recip), Ok(amount)) = (cstr(octra_recipient), cstr(human_amount))
+        else {
+            return std::ptr::null_mut();
+        };
+        leak_string(crate::tx::bridge_back_burn_calldata(recip, amount))
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// circle_asset_fee_ou -> fee in ou for a raw asset size.
+#[no_mangle]
+pub extern "C" fn octra_core_circle_asset_fee_ou(raw_bytes: i64) -> i64 {
+    catch_unwind(|| crate::tx::circle_asset_fee_ou(raw_bytes)).unwrap_or(640000)
+}
+
+/// program_deploy_base_ou -> base fee in ou for a payload size.
+#[no_mangle]
+pub extern "C" fn octra_core_program_deploy_base_ou(payload_size: i64) -> i64 {
+    catch_unwind(|| crate::tx::program_deploy_base_ou(payload_size)).unwrap_or(200000)
+}
+
+/// circle_deploy_body -> descriptor JSON string.
+#[no_mangle]
+pub extern "C" fn octra_core_circle_deploy_body(sealed: i32) -> *mut c_char {
+    catch_unwind(|| leak_string(crate::tx::circle_deploy_body(sealed != 0)))
+        .unwrap_or(std::ptr::null_mut())
+}
+
 // ── memory ──────────────────────────────────────────────────────────
 
 /// Frees a string returned by this library.

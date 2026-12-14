@@ -973,3 +973,38 @@ failure parity (wrong key, tamper, truncated, bad base64),
 empty/unicode/100k plaintext round-trips cross-path.
 NOT verified: CI builds per platform (owed at release pass)
 and on-device unlock with a real pre-existing vault.
+
+## 26. Rust core integration, slice 5: tx-building helpers (2026-12-14)
+
+Amount parsing (_parseUnits), bridge-back approve/burn
+calldata, circle asset fee table, program deploy base fee and
+the circle deploy descriptor body run in the Rust core when it
+loads (new crate module src/tx.rs + FFI, mirrored in the local
+octra-core-rust copy; upstream sync pending). Dart
+implementations remain the fallback; call sites untouched.
+Byte-critical surfaces, quirks preserved exactly:
+- _parseUnits strips every non-digit ('1,000.5' and '1e3' parse
+  as amounts), truncates excess fraction digits, rejects
+  leading '-' and multiple '.', zero renders '0'. This feeds
+  every send/swap/bridge amount. Pinned by Dart-generated
+  fixtures in the crate's tx_vectors tests.
+- Bridge calldata byte-identical, incl. Dart's 64-bit int
+  overflow guard (raw > i64 max is a bad amount). Non-ASCII
+  burn recipients always take the Dart path (Dart encodes
+  UTF-16 code units, Rust UTF-8 bytes; identical for ASCII).
+- Fee table incl. the wave-6 strict 2 MiB boundary; deploy
+  body byte-identical (hashed into the circle id).
+Assessed and left Dart: _canonicalTxJson (signing payload
+assembly) — Dart double formatting of the timestamp is the
+risk, Rust assembly would gain nothing; Ed25519 signing and
+HD derivation are later slices (need dalek + fixture proof).
+Verified locally: cargo test 26/26 both crate copies; flutter
+analyze clean (wallet + Studio), Studio tests 4/4; flutter
+test 51/51 with the Rust library loaded and 51/51 without
+(one transient single-test failure in a no-lib run under
+parallel PBKDF2 load, green on re-runs; slice 3/4 test files
+now carry explicit 3-minute timeouts). New
+test/rust_core_slice5_test.dart differential-tests calldata,
+the parseUnits quirk table, fees and deploy body both paths.
+NOT verified: CI builds per platform (owed at release pass),
+on-device bridge-back with Rust-built calldata.

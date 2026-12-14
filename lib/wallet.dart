@@ -2278,8 +2278,18 @@ class WalletController extends ChangeNotifier {
 
   /// webcli's program deploy base fee: 200000 ou + 1000 ou per
   /// started KiB of deploy payload.
-  static int programDeployBaseOu(int payloadSize) =>
-      200000 + ((payloadSize + 1023) ~/ 1024) * 1000;
+  ///
+  /// Rust core slice 5: Rust primary, Dart fallback, identical
+  /// arithmetic (differential-tested).
+  static int programDeployBaseOu(int payloadSize,
+      {bool forceDartFallbackForTest = false}) {
+    if (!forceDartFallbackForTest) {
+      final native = OctraRustCore.tryLoad();
+      if (native != null) return native.programDeployBaseOu(payloadSize);
+      logRustCoreFallbackOnce('program deploy fee');
+    }
+    return 200000 + ((payloadSize + 1023) ~/ 1024) * 1000;
+  }
 
   /// Deploys a compiled program (webcli /api/contract/deploy): the
   /// contract address is computed by the node from bytecode +
@@ -2412,7 +2422,13 @@ class WalletController extends ChangeNotifier {
   /// boundary below is `<`, not webcli's `<=`. The other tier
   /// boundaries keep webcli's `<=`: every recorded live put sat
   /// strictly inside its tier, so no evidence contradicts them.
-  static int circleAssetFeeOu(int rawBytes) {
+  static int circleAssetFeeOu(int rawBytes,
+      {bool forceDartFallbackForTest = false}) {
+    if (!forceDartFallbackForTest) {
+      final native = OctraRustCore.tryLoad();
+      if (native != null) return native.circleAssetFeeOu(rawBytes);
+      logRustCoreFallbackOnce('circle asset fee');
+    }
     if (rawBytes <= 4096) return 5000;
     if (rawBytes <= 16384) return 10000;
     if (rawBytes <= 32768) return 20000;
@@ -2426,7 +2442,27 @@ class WalletController extends ChangeNotifier {
   /// The deploy descriptor JSON, byte-identical to webcli's
   /// deployPayload + deploy_body assembly (key order matters: the
   /// descriptor is hashed into the circle id).
-  static String circleDeployBody({required bool sealed}) =>
+  ///
+  /// Rust core slice 5: Rust primary, Dart fallback, byte-identical
+  /// output (differential-tested; the on-chain deriveCircleId
+  /// cross-check in slice 2 pins the public body).
+  static String circleDeployBody(
+      {required bool sealed, bool forceDartFallbackForTest = false}) {
+    if (!forceDartFallbackForTest) {
+      final native = OctraRustCore.tryLoad();
+      if (native != null) {
+        final body = native.circleDeployBody(sealed);
+        if (body != null) return body;
+      } else {
+        logRustCoreFallbackOnce('circle deploy body');
+      }
+    }
+    return _circleDeployBodyDart(sealed: sealed);
+  }
+
+  /// Dart implementation of [circleDeployBody] — the fallback when
+  /// the Rust core cannot load.
+  static String _circleDeployBodyDart({required bool sealed}) =>
       jsonEncode(<String, dynamic>{
         'runtime': 'octb',
         'privacy_class': sealed ? 'sealed' : 'public',
@@ -2951,8 +2987,28 @@ class WalletController extends ChangeNotifier {
 
   /// ERC-20 approve calldata: let the bridge contract spend the
   /// wOCT that is about to be burned. '' on a bad amount.
-  String bridgeBackApproveCalldata(String humanAmount) {
-    final raw = _parseUnits(humanAmount, 6);
+  ///
+  /// Rust core slice 5: Rust primary, Dart fallback, byte-identical
+  /// calldata (fixture-pinned in the crate's tx_vectors tests).
+  String bridgeBackApproveCalldata(String humanAmount,
+      {bool forceDartFallbackForTest = false}) {
+    if (!forceDartFallbackForTest && !humanAmount.contains('\x00')) {
+      final native = OctraRustCore.tryLoad();
+      if (native != null) {
+        final calldata = native.bridgeBackApproveCalldata(humanAmount);
+        if (calldata != null) return calldata;
+      } else {
+        logRustCoreFallbackOnce('bridge approve calldata');
+      }
+    }
+    return _bridgeBackApproveCalldataDart(humanAmount);
+  }
+
+  /// Dart implementation of [bridgeBackApproveCalldata] — the
+  /// fallback when the Rust core cannot load.
+  String _bridgeBackApproveCalldataDart(String humanAmount) {
+    final raw = _parseUnits(humanAmount, 6,
+        forceDartFallbackForTest: true);
     if (raw == null || (int.tryParse(raw) ?? 0) <= 0) return '';
     final spender =
         kBridgeEthContract.substring(2).toLowerCase().padLeft(64, '0');
@@ -2962,8 +3018,35 @@ class WalletController extends ChangeNotifier {
   /// Bridge burn calldata: burn wOCT and name the Octra address
   /// that receives the unlocked OCT. ABI-encodes (string, uint)
   /// exactly like upstream's abiEncodeStringUint. '' on bad input.
-  String bridgeBackBurnCalldata(String octraRecipient, String humanAmount) {
-    final raw = _parseUnits(humanAmount, 6);
+  ///
+  /// Rust core slice 5: Rust primary, Dart fallback, byte-identical
+  /// calldata. Non-ASCII recipients always take the Dart path
+  /// (Dart encodes UTF-16 code units; Rust encodes UTF-8 bytes —
+  /// identical for ASCII, which every real Octra address is).
+  String bridgeBackBurnCalldata(String octraRecipient, String humanAmount,
+      {bool forceDartFallbackForTest = false}) {
+    if (!forceDartFallbackForTest &&
+        !humanAmount.contains('\x00') &&
+        octraRecipient.codeUnits.every((c) => c >= 0x21 && c <= 0x7e) &&
+        octraRecipient.trim() == octraRecipient) {
+      final native = OctraRustCore.tryLoad();
+      if (native != null) {
+        final calldata =
+            native.bridgeBackBurnCalldata(octraRecipient, humanAmount);
+        if (calldata != null) return calldata;
+      } else {
+        logRustCoreFallbackOnce('bridge burn calldata');
+      }
+    }
+    return _bridgeBackBurnCalldataDart(octraRecipient, humanAmount);
+  }
+
+  /// Dart implementation of [bridgeBackBurnCalldata] — the
+  /// fallback when the Rust core cannot load.
+  String _bridgeBackBurnCalldataDart(
+      String octraRecipient, String humanAmount) {
+    final raw = _parseUnits(humanAmount, 6,
+        forceDartFallbackForTest: true);
     final recip = octraRecipient.trim();
     if (raw == null || (int.tryParse(raw) ?? 0) <= 0 || recip.isEmpty) {
       return '';
@@ -3880,7 +3963,30 @@ class WalletController extends ChangeNotifier {
     }
   }
 
-  String? _parseUnits(String humanAmount, int decimals) {
+  /// Human decimal amount -> raw integer units string.
+  ///
+  /// Rust core slice 5: Rust primary, Dart fallback, identical
+  /// semantics including quirks (non-digits stripped — '1,000.5'
+  /// and '1e3' parse — fraction truncated not rounded).
+  /// Differential-tested over the quirk table; this feeds every
+  /// amount the wallet sends, swaps or bridges.
+  String? _parseUnits(String humanAmount, int decimals,
+      {bool forceDartFallbackForTest = false}) {
+    if (!forceDartFallbackForTest &&
+        decimals >= 0 &&
+        !humanAmount.contains('\x00')) {
+      final native = OctraRustCore.tryLoad();
+      if (native != null) {
+        return native.parseUnits(humanAmount, decimals);
+      }
+      logRustCoreFallbackOnce('amount parsing');
+    }
+    return _parseUnitsDart(humanAmount, decimals);
+  }
+
+  /// Dart implementation of [_parseUnits] — the fallback when the
+  /// Rust core cannot load.
+  String? _parseUnitsDart(String humanAmount, int decimals) {
     var value = humanAmount.trim();
     if (value.isEmpty || value.startsWith('-')) return null;
     final parts = value.split('.');

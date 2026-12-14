@@ -4,8 +4,7 @@
 ///
 /// Wired surfaces: hash-verified chunk reassembly (slice 1,
 /// security finding (c)), EIP-55 recipient checks and the address
-/// codec (slice 2). The sealed module is in the crate but its call
-/// sites still use the Dart implementation.
+/// codec (slice 2), sealed-circle crypto (slice 3).
 ///
 /// Loading mirrors the PVAC bridge. `OCTRA_RUST_CORE_LIB` overrides
 /// the library path (tests / local dev). A failed load is NOT fatal:
@@ -72,6 +71,36 @@ typedef _Base58DecodeC = Int32 Function(
 typedef _StringToBoolC = Int32 Function(Pointer<Utf8>);
 typedef _DeriveCircleIdC = Pointer<Utf8> Function(
     Pointer<Utf8>, Uint64, Pointer<Utf8>);
+typedef _SealedResourceKeyC = Pointer<Utf8> Function(
+    Pointer<Utf8>, Pointer<Utf8>);
+typedef _SealedSealC = Int32 Function(
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Uint8>,
+    Size,
+    Pointer<Utf8>,
+    Pointer<Pointer<Utf8>>,
+    Pointer<Pointer<Utf8>>);
+typedef _SealedSealFixedC = Int32 Function(
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Uint8>,
+    Size,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Size,
+    Pointer<Pointer<Utf8>>,
+    Pointer<Pointer<Utf8>>);
+typedef _SealedUnsealC = Int32 Function(
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Utf8>,
+    Pointer<Pointer<Uint8>>,
+    Pointer<Size>);
 
 class OctraRustCore {
   OctraRustCore._(DynamicLibrary lib)
@@ -109,7 +138,45 @@ class OctraRustCore {
             int Function(Pointer<Utf8>)>('octra_core_is_plausible_address'),
         _deriveCircleId = lib.lookupFunction<_DeriveCircleIdC,
             Pointer<Utf8> Function(Pointer<Utf8>, int, Pointer<Utf8>)>(
-            'octra_core_derive_circle_id');
+            'octra_core_derive_circle_id'),
+        _sealedResourceKey = lib.lookupFunction<_SealedResourceKeyC,
+            Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)>(
+            'octra_core_sealed_resource_key'),
+        _sealedSeal = lib.lookupFunction<
+            _SealedSealC,
+            int Function(
+                Pointer<Utf8>,
+                Pointer<Utf8>,
+                Pointer<Utf8>,
+                Pointer<Uint8>,
+                int,
+                Pointer<Utf8>,
+                Pointer<Pointer<Utf8>>,
+                Pointer<Pointer<Utf8>>)>('octra_core_sealed_seal'),
+        _sealedSealFixed = lib.lookupFunction<
+            _SealedSealFixedC,
+            int Function(
+                Pointer<Utf8>,
+                Pointer<Utf8>,
+                Pointer<Utf8>,
+                Pointer<Uint8>,
+                int,
+                Pointer<Uint8>,
+                Pointer<Uint8>,
+                int,
+                Pointer<Pointer<Utf8>>,
+                Pointer<Pointer<Utf8>>)>(
+            'octra_core_sealed_seal_with_nonce_and_padding'),
+        _sealedUnseal = lib.lookupFunction<
+            _SealedUnsealC,
+            int Function(
+                Pointer<Utf8>,
+                Pointer<Utf8>,
+                Pointer<Utf8>,
+                Pointer<Utf8>,
+                Pointer<Utf8>,
+                Pointer<Pointer<Uint8>>,
+                Pointer<Size>)>('octra_core_sealed_unseal');
 
   static OctraRustCore? _cached;
   static bool _loadAttempted = false;
@@ -200,6 +267,36 @@ class OctraRustCore {
   final int Function(Pointer<Utf8>) _isPlausibleAddress;
   final Pointer<Utf8> Function(Pointer<Utf8>, int, Pointer<Utf8>)
       _deriveCircleId;
+  final Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)
+      _sealedResourceKey;
+  final int Function(
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Uint8>,
+      int,
+      Pointer<Utf8>,
+      Pointer<Pointer<Utf8>>,
+      Pointer<Pointer<Utf8>>) _sealedSeal;
+  final int Function(
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      int,
+      Pointer<Pointer<Utf8>>,
+      Pointer<Pointer<Utf8>>) _sealedSealFixed;
+  final int Function(
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Utf8>,
+      Pointer<Pointer<Uint8>>,
+      Pointer<Size>) _sealedUnseal;
 
   Never _throw(int code) {
     final ptr = _lastError();
@@ -315,4 +412,107 @@ class OctraRustCore {
             deployNonce,
             deployBody.toNativeUtf8(allocator: alloc),
           )));
+
+  /// Node-side lookup key for a sealed resource path (hex SHA-256
+  /// of the framed tag/circle/path). Null only if an argument
+  /// cannot cross the ABI.
+  String? sealedResourceKey(String circleId, String path) => using((alloc) =>
+      _takeString(_sealedResourceKey(circleId.toNativeUtf8(allocator: alloc),
+          path.toNativeUtf8(allocator: alloc))));
+
+  ({String ciphertextB64, String plaintextHash}) _takeSealOutputs(
+      Pointer<Pointer<Utf8>> outB64, Pointer<Pointer<Utf8>> outHash) {
+    final b64 = _takeString(outB64.value);
+    final hash = _takeString(outHash.value);
+    if (b64 == null || hash == null) {
+      throw OctraRustCoreException(-100, 'sealed seal returned no output');
+    }
+    return (ciphertextB64: b64, plaintextHash: hash);
+  }
+
+  /// Encrypts one sealed asset (random nonce + padding to the
+  /// [paddingClass] boundary). Returns the base64 OCRS1 envelope
+  /// and the keyed plaintext digest.
+  ({String ciphertextB64, String plaintextHash}) sealedSeal({
+    required String circleId,
+    required String keyId,
+    required String passphrase,
+    required Uint8List plaintext,
+    required String paddingClass,
+  }) =>
+      using((alloc) {
+        final outB64 = alloc<Pointer<Utf8>>();
+        final outHash = alloc<Pointer<Utf8>>();
+        final code = _sealedSeal(
+          circleId.toNativeUtf8(allocator: alloc),
+          keyId.toNativeUtf8(allocator: alloc),
+          passphrase.toNativeUtf8(allocator: alloc),
+          _copyBytes(plaintext, alloc),
+          plaintext.length,
+          paddingClass.toNativeUtf8(allocator: alloc),
+          outB64,
+          outHash,
+        );
+        if (code != 0) _throw(code);
+        return _takeSealOutputs(outB64, outHash);
+      });
+
+  /// Deterministic seal for byte-compatibility tests ONLY.
+  /// Production code must use [sealedSeal] (random nonce): reusing
+  /// a nonce under the same read key breaks AES-GCM.
+  ({String ciphertextB64, String plaintextHash})
+      sealedSealWithNonceAndPaddingForTest({
+    required String circleId,
+    required String keyId,
+    required String passphrase,
+    required Uint8List plaintext,
+    required Uint8List nonce,
+    required Uint8List padding,
+  }) =>
+      using((alloc) {
+        final outB64 = alloc<Pointer<Utf8>>();
+        final outHash = alloc<Pointer<Utf8>>();
+        final code = _sealedSealFixed(
+          circleId.toNativeUtf8(allocator: alloc),
+          keyId.toNativeUtf8(allocator: alloc),
+          passphrase.toNativeUtf8(allocator: alloc),
+          _copyBytes(plaintext, alloc),
+          plaintext.length,
+          _copyBytes(nonce, alloc),
+          _copyBytes(padding, alloc),
+          padding.length,
+          outB64,
+          outHash,
+        );
+        if (code != 0) _throw(code);
+        return _takeSealOutputs(outB64, outHash);
+      });
+
+  /// Decrypts one sealed asset. Throws [OctraRustCoreException]
+  /// with the same plain-language messages as the Dart
+  /// implementation (codes -1..-5) on any failure.
+  Uint8List sealedUnseal({
+    required String circleId,
+    required String keyId,
+    required String passphrase,
+    required String ciphertextB64,
+    required String expectedHash,
+  }) =>
+      using((alloc) {
+        final out = alloc<Pointer<Uint8>>();
+        final outLen = alloc<Size>();
+        final code = _sealedUnseal(
+          circleId.toNativeUtf8(allocator: alloc),
+          keyId.toNativeUtf8(allocator: alloc),
+          passphrase.toNativeUtf8(allocator: alloc),
+          ciphertextB64.toNativeUtf8(allocator: alloc),
+          expectedHash.toNativeUtf8(allocator: alloc),
+          out,
+          outLen,
+        );
+        if (code != 0) _throw(code);
+        final result = Uint8List.fromList(out.value.asTypedList(outLen.value));
+        _freeBytes(out.value, outLen.value);
+        return result;
+      });
 }

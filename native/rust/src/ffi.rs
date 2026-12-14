@@ -187,6 +187,58 @@ pub unsafe extern "C" fn octra_core_sealed_seal(
     .unwrap_or(-100)
 }
 
+/// seal_with_nonce_and_padding -> status; deterministic variant
+/// for byte-compatibility tests ONLY. Production code must use
+/// `octra_core_sealed_seal` (random nonce): reusing a nonce under
+/// the same read key breaks AES-GCM confidentiality/authenticity.
+/// `nonce` must point to exactly 12 bytes; `padding` is appended
+/// verbatim after the plaintext frame.
+///
+/// # Safety
+/// Valid C strings; buffers valid for their lengths (nonce: 12);
+/// outs writable.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_sealed_seal_with_nonce_and_padding(
+    circle_id: *const c_char,
+    key_id: *const c_char,
+    passphrase: *const c_char,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    nonce: *const u8,
+    padding: *const u8,
+    padding_len: usize,
+    out_ciphertext_b64: *mut *mut c_char,
+    out_plaintext_hash: *mut *mut c_char,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Ok(cid), Ok(kid), Ok(pass)) =
+            (cstr(circle_id), cstr(key_id), cstr(passphrase))
+        else {
+            return -100;
+        };
+        let (Ok(pt), Ok(nonce_bytes), Ok(pad)) = (
+            bytes(plaintext, plaintext_len),
+            bytes(nonce, 12),
+            bytes(padding, padding_len),
+        ) else {
+            return -100;
+        };
+        let mut nonce_arr = [0u8; 12];
+        nonce_arr.copy_from_slice(nonce_bytes);
+        let (b64, hash) = crate::sealed::seal_with_nonce_and_padding(
+            cid, kid, pass, pt, &nonce_arr, pad,
+        );
+        if !out_ciphertext_b64.is_null() {
+            *out_ciphertext_b64 = leak_string(b64);
+        }
+        if !out_plaintext_hash.is_null() {
+            *out_plaintext_hash = leak_string(hash);
+        }
+        0
+    }))
+    .unwrap_or(-100)
+}
+
 /// unseal -> status; on success out buffer is Rust-allocated.
 ///
 /// # Safety

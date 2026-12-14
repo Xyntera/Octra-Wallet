@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 
+import '../native/octra_rust_core.dart';
+
 /// Sealed-circle resource crypto, byte-compatible with the official
 /// web client's circle implementation (octra-labs/webcli,
 /// static/circles.js). A circle whose resource_mode is `sealed_read`
@@ -12,6 +14,17 @@ import 'package:cryptography/cryptography.dart';
 /// envelope; the key is PBKDF2-HMAC-SHA256(passphrase, 120k rounds)
 /// with a per-circle, per-key-id salt. The passphrase is only ever a
 /// local KDF input — it never leaves the device.
+///
+/// Rust core slice 3: resource-key derivation, seal and unseal run
+/// in the Rust core (native/rust/, sealed module) when it loads —
+/// PBKDF2 at 120k rounds is ~29 ms native vs ~800 ms pure Dart.
+/// The Dart implementations below remain the fallback with
+/// identical semantics and error messages. Inputs containing NUL
+/// (which would truncate at the C ABI) always take the Dart path.
+/// The read-key cache stays Dart-side; the Rust path re-derives
+/// per call. deriveSealedReadKeyBytes/sealedDigestSalt/
+/// normalizeCircleResourcePath stay Dart (no external call sites
+/// need them native).
 
 const int kSealedPbkdf2Iterations = 120000;
 
@@ -44,7 +57,29 @@ String _hexOf(List<int> bytes) =>
 /// hex(SHA-256(utf8(tag) || 0x00 || u32be(len) || circleId ||
 /// u32be(len) || path)) with tag "octra:circle_resource_key:v1".
 /// The node learns only this hash, never the path itself.
-String circleResourceKey(String circleId, String path) {
+String circleResourceKey(String circleId, String path,
+    {bool forceDartFallbackForTest = false}) {
+  if (!forceDartFallbackForTest &&
+      !circleId.contains('\x00') &&
+      !path.contains('\x00')) {
+    final native = OctraRustCore.tryLoad();
+    if (native != null) {
+      // Pre-normalize in Dart so path-trimming semantics are
+      // Dart's on both paths; Rust re-normalization is then a
+      // no-op.
+      final key =
+          native.sealedResourceKey(circleId, normalizeCircleResourcePath(path));
+      if (key != null) return key;
+    } else {
+      logRustCoreFallbackOnce('sealed resource key');
+    }
+  }
+  return _circleResourceKeyDart(circleId, path);
+}
+
+/// Dart implementation of [circleResourceKey] — the fallback when
+/// the Rust core cannot load.
+String _circleResourceKeyDart(String circleId, String path) {
   final builder = BytesBuilder()
     ..add(utf8.encode('octra:circle_resource_key:v1'))
     ..add([0]);
@@ -151,6 +186,54 @@ Future<Uint8List> decryptSealedAsset({
   required String circleId,
   required Map<String, dynamic> asset,
   required String passphrase,
+  bool forceDartFallbackForTest = false,
+}) async {
+  if (!forceDartFallbackForTest &&
+      !circleId.contains('\x00') &&
+      !passphrase.contains('\x00')) {
+    final keyId = asset['key_id']?.toString();
+    final expectedHash = asset['plaintext_hash']?.toString();
+    final ciphertextB64 = asset['ciphertext_b64']?.toString();
+    if (keyId == null ||
+        keyId.isEmpty ||
+        ciphertextB64 == null ||
+        expectedHash == null ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(expectedHash)) {
+      throw const FormatException('Sealed asset metadata is incomplete.');
+    }
+    if (!keyId.contains('\x00')) {
+      // Decode in Dart first: identical FormatException on bad
+      // base64 as the fallback, and a canonical re-encode for the
+      // Rust decoder (which rejects shapes Dart tolerates).
+      final envelope = base64Decode(ciphertextB64);
+      final native = OctraRustCore.tryLoad();
+      if (native != null) {
+        try {
+          return native.sealedUnseal(
+            circleId: circleId,
+            keyId: keyId,
+            passphrase: passphrase,
+            ciphertextB64: base64Encode(envelope),
+            expectedHash: expectedHash,
+          );
+        } on OctraRustCoreException catch (e) {
+          // Same plain-language messages as the Dart implementation.
+          throw FormatException(e.message);
+        }
+      }
+      logRustCoreFallbackOnce('sealed asset decrypt');
+    }
+  }
+  return _decryptSealedAssetDart(
+      circleId: circleId, asset: asset, passphrase: passphrase);
+}
+
+/// Dart implementation of [decryptSealedAsset] — the fallback when
+/// the Rust core cannot load.
+Future<Uint8List> _decryptSealedAssetDart({
+  required String circleId,
+  required Map<String, dynamic> asset,
+  required String passphrase,
 }) async {
   final keyId = asset['key_id']?.toString();
   final expectedHash = asset['plaintext_hash']?.toString();
@@ -223,6 +306,43 @@ Future<Uint8List> decryptSealedAsset({
 /// under a random 12-byte nonce, and returns the base64 "OCRS1"
 /// envelope plus the keyed plaintext digest the node stores.
 Future<({String ciphertextB64, String plaintextHash})> encryptSealedAsset({
+  required String circleId,
+  required String keyId,
+  required String passphrase,
+  required Uint8List plaintext,
+  String paddingClass = '16k',
+  bool forceDartFallbackForTest = false,
+}) async {
+  if (!forceDartFallbackForTest &&
+      !circleId.contains('\x00') &&
+      !keyId.contains('\x00') &&
+      !passphrase.contains('\x00') &&
+      !paddingClass.contains('\x00')) {
+    final native = OctraRustCore.tryLoad();
+    if (native != null) {
+      return native.sealedSeal(
+        circleId: circleId,
+        keyId: keyId,
+        passphrase: passphrase,
+        plaintext: plaintext,
+        paddingClass: paddingClass,
+      );
+    }
+    logRustCoreFallbackOnce('sealed asset encrypt');
+  }
+  return _encryptSealedAssetDart(
+    circleId: circleId,
+    keyId: keyId,
+    passphrase: passphrase,
+    plaintext: plaintext,
+    paddingClass: paddingClass,
+  );
+}
+
+/// Dart implementation of [encryptSealedAsset] — the fallback when
+/// the Rust core cannot load.
+Future<({String ciphertextB64, String plaintextHash})>
+    _encryptSealedAssetDart({
   required String circleId,
   required String keyId,
   required String passphrase,

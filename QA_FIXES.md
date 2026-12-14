@@ -895,3 +895,44 @@ randomized derivations). Studio tests 4/4.
 NOT verified: CI builds per platform (still owed at the release
 pass, as §22) and on-device behaviour. Sealed module remains
 unwired (next slice).
+
+## 24. Rust core integration, slice 3: sealed-circle crypto (2026-12-14)
+
+Sealed resource-key derivation, seal and unseal
+(lib/utils/circle_sealed.dart) run in the Rust core when it
+loads; Dart implementations remain the fallback with identical
+semantics and plain-language error messages. Call sites
+(wallet.dart sealed fetch/put) untouched. PBKDF2-120k is the
+hot path (~29 ms native vs ~800 ms pure Dart); the Rust path
+re-derives per call (the read-key cache stays Dart-side).
+- circleResourceKey: path pre-normalized in Dart so trimming
+  semantics are Dart's on both paths.
+- decryptSealedAsset: metadata validated in Dart first
+  (identical incomplete-metadata throw); ciphertext base64 is
+  decoded in Dart (identical decoder FormatException) and
+  canonically re-encoded for the stricter Rust decoder. Native
+  failures map to FormatException with the same messages.
+- encryptSealedAsset: Rust seal primary; digest deterministic
+  and identical across paths; envelope lengths identical.
+- NUL-containing circle/key/passphrase inputs always take the
+  Dart path (C ABI truncation guard).
+- deriveSealedReadKeyBytes / sealedDigestSalt /
+  normalizeCircleResourcePath / isTextContentType stay Dart —
+  no external call site needs them native.
+- Crate change (mirrored in the local octra-core-rust copy;
+  upstream sync commit pending Abdurahman's push approval):
+  added test-only FFI octra_core_sealed_seal_with_nonce_and_
+  padding so byte-compatibility is provable through the Dart
+  API. Production seal stays random-nonce. See
+  native/rust/VENDORED.md.
+Verified locally: cargo test 20/20 both crate copies; flutter
+analyze clean (wallet + Studio); flutter test 40/40 with the
+Rust library loaded AND 40/40 without — new
+test/rust_core_slice3_test.dart: resource-key parity,
+fixed-nonce envelope byte-identical to an independent Dart
+construction, cross-decrypt both directions (5 size/padding
+cases), identical failure behaviour (wrong passphrase, tamper,
+bad magic, incomplete metadata, integrity, bad base64), plain
+SHA-256 and unescaped-DEL digest acceptance on both paths.
+NOT verified: CI builds per platform (owed at release pass)
+and on-device sealed circle open.

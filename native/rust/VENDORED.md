@@ -17,6 +17,11 @@ exist publicly — only browser WASM). PVAC remains the C++ core in
   cannot collide with the C++ PVAC `liboctra_core.*` in Android
   jniLibs or desktop bundles. FFI symbol names are unchanged
   (`octra_core_*`); they are resolved per-library handle.
+- `src/ffi.rs`: added `octra_core_sealed_seal_with_nonce_and_padding`
+  (2026-12-14, slice 3) — deterministic seal for byte-compatibility
+  tests only; production uses the random-nonce seal. Mirrored in
+  the local octra-core-rust working copy; upstream repo needs a
+  sync commit (pending Abdurahman's push approval).
 - Build scripts (`build_*.sh`) are wallet-repo glue, not upstream.
 - `dart/octra_core.dart`, `examples/`, `tools/`, `SPIKE.md` from
   upstream are not vendored; the Dart binding lives in

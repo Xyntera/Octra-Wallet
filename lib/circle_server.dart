@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'native/octra_rust_core.dart';
 import 'utils/chunk_reassembly.dart';
 
 /// One fetched circle resource: raw bytes plus the content type the
@@ -23,7 +24,22 @@ typedef CircleAssetFetcher = Future<CircleAsset> Function(
 final RegExp circleIdPattern = RegExp(r'^oct[1-9A-HJ-NP-Za-km-z]{44}$');
 
 /// Whether [id] is a syntactically valid circle id.
-bool isValidCircleId(String id) => circleIdPattern.hasMatch(id);
+///
+/// Rust core slice 2: the Rust core is primary when it loads; the
+/// regex above is the fallback, with identical accept/reject
+/// semantics (differential-tested, incl. bad-charset, wrong-length,
+/// trailing-newline and NUL cases). Inputs that cannot cross the
+/// C ABI without drift (see [isRustCoreSafeString]) always take
+/// the regex path — a valid id is printable ASCII by definition,
+/// so nothing legitimate is affected.
+bool isValidCircleId(String id, {bool forceDartFallbackForTest = false}) {
+  if (!forceDartFallbackForTest && isRustCoreSafeString(id)) {
+    final native = OctraRustCore.tryLoad();
+    if (native != null) return native.isValidCircleId(id);
+    logRustCoreFallbackOnce('circle id validation');
+  }
+  return circleIdPattern.hasMatch(id);
+}
 
 /// Escapes a value for a double-quoted HTML attribute.
 String escapeHtmlAttribute(String value) => value

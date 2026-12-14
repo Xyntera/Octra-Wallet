@@ -2,18 +2,19 @@
 /// vendored in `native/rust/`; built as `liboctra_rust_core.*` so it
 /// cannot collide with the C++ PVAC `liboctra_core.*`).
 ///
-/// Only the chunks surface is wired up in this slice: hash-verified
-/// reassembly of chunked circle assets (security finding (c)). The
-/// sealed/address/eip55 modules are in the crate but their call
-/// sites still use the Dart implementations.
+/// Wired surfaces: hash-verified chunk reassembly (slice 1,
+/// security finding (c)), EIP-55 recipient checks and the address
+/// codec (slice 2). The sealed module is in the crate but its call
+/// sites still use the Dart implementation.
 ///
 /// Loading mirrors the PVAC bridge. `OCTRA_RUST_CORE_LIB` overrides
 /// the library path (tests / local dev). A failed load is NOT fatal:
-/// callers fall back to the hash-verifying Dart implementation in
-/// `lib/utils/chunk_reassembly.dart`, so the security property never
-/// depends on this library loading.
+/// every caller falls back to a Dart implementation with identical
+/// semantics, so no security property depends on this library
+/// loading.
 library;
 
+import 'dart:developer' as developer;
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -31,12 +32,46 @@ class OctraRustCoreException implements Exception {
   String toString() => 'OctraRustCoreException($code): $message';
 }
 
+/// Whether [s] can cross the C ABI without semantic drift: every
+/// character is printable ASCII (0x21..0x7E), so there is no NUL to
+/// truncate the C string, no whitespace whose trimming could differ
+/// between Dart and Rust, and byte length == Dart string length.
+/// Callers route anything else to the Dart implementation, keeping
+/// classification semantics identical for exotic inputs. Every
+/// input that can possibly be a valid address/id satisfies this.
+bool isRustCoreSafeString(String s) =>
+    s.codeUnits.every((c) => c >= 0x21 && c <= 0x7e);
+
+final _fallbackLogged = <String>{};
+
+/// Logs (once per [what] per process) that the Rust core could not
+/// load and the Dart fallback is in use. Pure-function call sites
+/// use this instead of logging per call.
+void logRustCoreFallbackOnce(String what) {
+  if (_fallbackLogged.add(what)) {
+    developer.log(
+      'Octra Rust core unavailable (${OctraRustCore.lastLoadError}); '
+      'using Dart fallback for $what',
+      name: 'octra.rust_core',
+      level: 900, // WARNING
+    );
+  }
+}
+
 typedef _FreeStringC = Void Function(Pointer<Utf8>);
 typedef _FreeBytesC = Void Function(Pointer<Uint8>, Size);
 typedef _LastErrorC = Pointer<Utf8> Function();
 typedef _ReassembleC = Int32 Function(Pointer<Uint8>, Size,
     Pointer<Pointer<Uint8>>, Pointer<Size>, Size, Pointer<Pointer<Uint8>>,
     Pointer<Size>);
+typedef _CheckEthRecipientC = Int32 Function(Pointer<Utf8>);
+typedef _StringToStringC = Pointer<Utf8> Function(Pointer<Utf8>);
+typedef _BytesToStringC = Pointer<Utf8> Function(Pointer<Uint8>, Size);
+typedef _Base58DecodeC = Int32 Function(
+    Pointer<Utf8>, Pointer<Pointer<Uint8>>, Pointer<Size>);
+typedef _StringToBoolC = Int32 Function(Pointer<Utf8>);
+typedef _DeriveCircleIdC = Pointer<Utf8> Function(
+    Pointer<Utf8>, Uint64, Pointer<Utf8>);
 
 class OctraRustCore {
   OctraRustCore._(DynamicLibrary lib)
@@ -52,7 +87,29 @@ class OctraRustCore {
             _ReassembleC,
             int Function(Pointer<Uint8>, int, Pointer<Pointer<Uint8>>,
                 Pointer<Size>, int, Pointer<Pointer<Uint8>>, Pointer<Size>)>(
-            'octra_core_chunks_reassemble');
+            'octra_core_chunks_reassemble'),
+        _checkEthRecipient = lib.lookupFunction<_CheckEthRecipientC,
+            int Function(Pointer<Utf8>)>('octra_core_check_eth_recipient'),
+        _toChecksumAddress = lib.lookupFunction<_StringToStringC,
+            Pointer<Utf8> Function(Pointer<Utf8>)>(
+            'octra_core_to_checksum_address'),
+        _base58Encode = lib.lookupFunction<_BytesToStringC,
+            Pointer<Utf8> Function(Pointer<Uint8>, int)>(
+            'octra_core_base58_encode'),
+        _base58Decode = lib.lookupFunction<
+            _Base58DecodeC,
+            int Function(Pointer<Utf8>, Pointer<Pointer<Uint8>>,
+                Pointer<Size>)>('octra_core_base58_decode'),
+        _addressFromPubkey = lib.lookupFunction<_BytesToStringC,
+            Pointer<Utf8> Function(Pointer<Uint8>, int)>(
+            'octra_core_address_from_pubkey'),
+        _isValidCircleId = lib.lookupFunction<_StringToBoolC,
+            int Function(Pointer<Utf8>)>('octra_core_is_valid_circle_id'),
+        _isPlausibleAddress = lib.lookupFunction<_StringToBoolC,
+            int Function(Pointer<Utf8>)>('octra_core_is_plausible_address'),
+        _deriveCircleId = lib.lookupFunction<_DeriveCircleIdC,
+            Pointer<Utf8> Function(Pointer<Utf8>, int, Pointer<Utf8>)>(
+            'octra_core_derive_circle_id');
 
   static OctraRustCore? _cached;
   static bool _loadAttempted = false;
@@ -60,6 +117,8 @@ class OctraRustCore {
 
   /// The loaded library, or null if it could not be loaded (the
   /// caller must use the Dart fallback). Load is attempted once.
+  /// A library missing any expected symbol fails the whole load,
+  /// so a stale .so can never half-wire a surface.
   static OctraRustCore? tryLoad() {
     if (_loadAttempted) return _cached;
     _loadAttempted = true;
@@ -131,6 +190,16 @@ class OctraRustCore {
   final Pointer<Utf8> Function() _lastError;
   final int Function(Pointer<Uint8>, int, Pointer<Pointer<Uint8>>,
       Pointer<Size>, int, Pointer<Pointer<Uint8>>, Pointer<Size>) _reassemble;
+  final int Function(Pointer<Utf8>) _checkEthRecipient;
+  final Pointer<Utf8> Function(Pointer<Utf8>) _toChecksumAddress;
+  final Pointer<Utf8> Function(Pointer<Uint8>, int) _base58Encode;
+  final int Function(Pointer<Utf8>, Pointer<Pointer<Uint8>>, Pointer<Size>)
+      _base58Decode;
+  final Pointer<Utf8> Function(Pointer<Uint8>, int) _addressFromPubkey;
+  final int Function(Pointer<Utf8>) _isValidCircleId;
+  final int Function(Pointer<Utf8>) _isPlausibleAddress;
+  final Pointer<Utf8> Function(Pointer<Utf8>, int, Pointer<Utf8>)
+      _deriveCircleId;
 
   Never _throw(int code) {
     final ptr = _lastError();
@@ -144,6 +213,18 @@ class OctraRustCore {
     ptr.asTypedList(bytes.length).setAll(0, bytes);
     return ptr;
   }
+
+  /// Takes ownership of a Rust-allocated string: copies it to Dart
+  /// and frees the original exactly once. Null stays null.
+  String? _takeString(Pointer<Utf8> ptr) {
+    if (ptr == nullptr) return null;
+    final value = ptr.toDartString();
+    _freeString(ptr);
+    return value;
+  }
+
+  String? _stringArg(String arg, Pointer<Utf8> Function(Pointer<Utf8>) fn) =>
+      using((alloc) => _takeString(fn(arg.toNativeUtf8(allocator: alloc))));
 
   /// Hash-verified reassembly: returns the exact asset bytes, or
   /// throws [OctraRustCoreException] with a precise code on any
@@ -172,4 +253,66 @@ class OctraRustCore {
         _freeBytes(out.value, outLen.value);
         return result;
       });
+
+  /// EIP-55 recipient classification code: 0 valid, 1 invalid
+  /// format, 2 invalid checksum, 3 unchecksummed — matching
+  /// `EthRecipientCheck` declaration order in eth_address.dart.
+  int checkEthRecipientCode(String address) => using(
+      (alloc) => _checkEthRecipient(address.toNativeUtf8(allocator: alloc)));
+
+  /// EIP-55 checksummed spelling, or null if [address] is not
+  /// `0x` + 40 hex.
+  String? toChecksumAddress(String address) =>
+      _stringArg(address, _toChecksumAddress);
+
+  /// Dart-exact base58 encoding (no leading-'1' padding; all-zero
+  /// input encodes to ''). Null only on empty input.
+  String? base58Encode(Uint8List bytes) => using((alloc) =>
+      _takeString(_base58Encode(_copyBytes(bytes, alloc), bytes.length)));
+
+  /// Strict base58 decoding, or null on an invalid character.
+  /// (The wallet has no Dart decoder; exposed for tests/future use.)
+  Uint8List? base58Decode(String s) => using((alloc) {
+        final out = alloc<Pointer<Uint8>>();
+        final outLen = alloc<Size>();
+        final code = _base58Decode(s.toNativeUtf8(allocator: alloc), out,
+            outLen);
+        if (code != 0) return null;
+        final result = Uint8List.fromList(out.value.asTypedList(outLen.value));
+        _freeBytes(out.value, outLen.value);
+        return result;
+      });
+
+  /// `"oct" + base58(SHA-256(pubkey))`.
+  String addressFromPubkey(Uint8List pubkey) => using((alloc) {
+        final result = _takeString(
+            _addressFromPubkey(_copyBytes(pubkey, alloc), pubkey.length));
+        // The crate always returns a string here (a 32-byte hash is
+        // never empty input); null would mean a broken library.
+        if (result == null) {
+          throw OctraRustCoreException(-100, 'address_from_pubkey failed');
+        }
+        return result;
+      });
+
+  /// Strict circle-id shape: `oct` + 44 base58 chars.
+  bool isValidCircleId(String id) =>
+      using((alloc) => _isValidCircleId(id.toNativeUtf8(allocator: alloc))) !=
+      0;
+
+  /// The wallet's loose recipient sanity check (trimmed, `oct`
+  /// prefix, 40..64 chars, charset deliberately not verified).
+  bool isPlausibleAddress(String address) => using((alloc) =>
+          _isPlausibleAddress(address.toNativeUtf8(allocator: alloc))) !=
+      0;
+
+  /// Circle deploy-id derivation (framed hashes + base58 prefix).
+  /// Null only if an argument cannot cross the ABI.
+  String? deriveCircleId(String ownerAddress, int deployNonce,
+          String deployBody) =>
+      using((alloc) => _takeString(_deriveCircleId(
+            ownerAddress.toNativeUtf8(allocator: alloc),
+            deployNonce,
+            deployBody.toNativeUtf8(allocator: alloc),
+          )));
 }

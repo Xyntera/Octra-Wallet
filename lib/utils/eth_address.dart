@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../native/octra_rust_core.dart';
+
 /// Ethereum recipient validation for the bridge lock flow (R-1
 /// hardening, wave-3 audit): EIP-55 checksum enforcement.
 ///
@@ -11,10 +13,21 @@ import 'dart:typed_data';
 /// [checkEthRecipient] classifies user input so callers can hard-
 /// block a bad checksum and warn on un-checksummed input.
 ///
+/// Rust core slice 2: the Rust core (native/rust/, eip55 module) is
+/// the primary implementation; the pure-Dart implementation below
+/// is the fallback when the native library cannot load, with
+/// identical classification semantics — the R-1 behaviour must not
+/// change by one case depending on which path runs. Inputs that
+/// cannot cross the C ABI without semantic drift (NUL bytes,
+/// non-ASCII, interior whitespace — see [isRustCoreSafeString])
+/// always take the Dart path; every address that could possibly
+/// verify is printable ASCII and takes the Rust path when present.
+///
 /// Keccak-256 is implemented here in pure Dart (the original Keccak
 /// padding, domain byte 0x01 — NOT FIPS SHA3-256, which uses 0x06):
 /// no Dart dependency in this project ships Keccak, and the native
-/// PVAC core's Keccak is not exposed to Dart.
+/// PVAC core's Keccak is not exposed to Dart. It remains the
+/// fallback engine.
 
 /// Outcome of [checkEthRecipient].
 enum EthRecipientCheck {
@@ -37,7 +50,27 @@ final _ethAddressFormat = RegExp(r'^0x[0-9a-fA-F]{40}$');
 
 /// Classify an Ethereum address the user typed as a bridge lock
 /// recipient. Surrounding whitespace is ignored.
-EthRecipientCheck checkEthRecipient(String address) {
+EthRecipientCheck checkEthRecipient(String address,
+    {bool forceDartFallbackForTest = false}) {
+  if (!forceDartFallbackForTest) {
+    // Trim in Dart first so whitespace semantics are Dart's on both
+    // paths; the Rust re-trim is then a no-op.
+    final trimmed = address.trim();
+    if (isRustCoreSafeString(trimmed)) {
+      final native = OctraRustCore.tryLoad();
+      if (native != null) {
+        // FFI codes match EthRecipientCheck declaration order.
+        return EthRecipientCheck.values[native.checkEthRecipientCode(trimmed)];
+      }
+      logRustCoreFallbackOnce('EIP-55 recipient check');
+    }
+  }
+  return _checkEthRecipientDart(address);
+}
+
+/// Dart implementation of [checkEthRecipient] — the fallback when
+/// the Rust core cannot load. Identical classification semantics.
+EthRecipientCheck _checkEthRecipientDart(String address) {
   final addr = address.trim();
   if (!_ethAddressFormat.hasMatch(addr)) {
     return EthRecipientCheck.invalidFormat;
@@ -46,14 +79,35 @@ EthRecipientCheck checkEthRecipient(String address) {
   final hasLower = hex.contains(RegExp(r'[a-f]'));
   final hasUpper = hex.contains(RegExp(r'[A-F]'));
   if (!hasLower || !hasUpper) return EthRecipientCheck.unchecksummed;
-  return toChecksumAddress(addr) == addr
+  return _toChecksumAddressDart(addr) == addr
       ? EthRecipientCheck.valid
       : EthRecipientCheck.invalidChecksum;
 }
 
 /// The EIP-55 checksummed spelling of [address] (any input casing).
 /// Throws [FormatException] if the address is not `0x` + 40 hex.
-String toChecksumAddress(String address) {
+String toChecksumAddress(String address,
+    {bool forceDartFallbackForTest = false}) {
+  if (!forceDartFallbackForTest) {
+    final trimmed = address.trim();
+    if (isRustCoreSafeString(trimmed)) {
+      final native = OctraRustCore.tryLoad();
+      if (native != null) {
+        final checksummed = native.toChecksumAddress(trimmed);
+        if (checksummed == null) {
+          throw FormatException('Invalid Ethereum address', address);
+        }
+        return checksummed;
+      }
+      logRustCoreFallbackOnce('EIP-55 checksum address');
+    }
+  }
+  return _toChecksumAddressDart(address);
+}
+
+/// Dart implementation of [toChecksumAddress] — the fallback when
+/// the Rust core cannot load.
+String _toChecksumAddressDart(String address) {
   final addr = address.trim();
   if (!_ethAddressFormat.hasMatch(addr)) {
     throw FormatException('Invalid Ethereum address', address);

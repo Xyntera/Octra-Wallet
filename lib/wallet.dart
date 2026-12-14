@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 
 import 'address.dart';
 import 'native/octra_core_bridge.dart';
+import 'native/octra_rust_core.dart';
 import 'native/pvac_worker.dart';
 import 'rpc.dart';
 import 'models.dart';
@@ -1001,7 +1002,7 @@ class WalletController extends ChangeNotifier {
   /// check used across the app.
   Future<bool> addWatchWallet(String address) async {
     final clean = address.trim();
-    if (!clean.startsWith('oct') || clean.length < 40 || clean.length > 64) {
+    if (!isPlausibleOctraAddress(clean)) {
       return false;
     }
     if (wallets.any((w) => w.address == clean)) {
@@ -2461,7 +2462,35 @@ class WalletController extends ChangeNotifier {
   /// seed = H("octra:circle_deploy_id:v1", [owner, nonce_be8,
   /// H_hex("octra:circle_deploy_payload:v1", [deploy_body])]),
   /// id = "oct" + first 44 base58 chars of the seed.
+  ///
+  /// Rust core slice 2: the Rust core is primary when it loads.
+  /// Its derivation was cross-checked against a real on-chain
+  /// deploy (source circle octB596DsJ5aBeKiQ3jmWKhq3pVqULc7jgVWfsE
+  /// G76uPQLJ from owner + nonce 4 + descriptor body — see
+  /// test/rust_core_slice2_test.dart) and differential-tested
+  /// against the Dart implementation below, which remains the
+  /// fallback. Inputs containing NUL (which would truncate at the
+  /// C ABI) always take the Dart path.
   static String deriveCircleId(
+      String ownerAddress, int deployNonce, String deployBody,
+      {bool forceDartFallbackForTest = false}) {
+    if (!forceDartFallbackForTest &&
+        !ownerAddress.contains('\x00') &&
+        !deployBody.contains('\x00')) {
+      final native = OctraRustCore.tryLoad();
+      if (native != null) {
+        final id = native.deriveCircleId(ownerAddress, deployNonce, deployBody);
+        if (id != null) return id;
+      } else {
+        logRustCoreFallbackOnce('circle id derivation');
+      }
+    }
+    return _deriveCircleIdDart(ownerAddress, deployNonce, deployBody);
+  }
+
+  /// Dart implementation of [deriveCircleId] — the fallback when
+  /// the Rust core cannot load.
+  static String _deriveCircleIdDart(
       String ownerAddress, int deployNonce, String deployBody) {
     final payloadHash = _framedHash(
         'octra:circle_deploy_payload:v1', [utf8.encode(deployBody)]);
@@ -3088,9 +3117,7 @@ class WalletController extends ChangeNotifier {
   Future<bool> addContact(String name, String address) async {
     final cleanAddress = address.trim();
     if (name.trim().isEmpty || cleanAddress.isEmpty) return false;
-    if (!cleanAddress.startsWith('oct') ||
-        cleanAddress.length < 40 ||
-        cleanAddress.length > 64) {
+    if (!isPlausibleOctraAddress(cleanAddress)) {
       return false;
     }
     contacts.removeWhere((c) => c['address'] == cleanAddress);

@@ -843,3 +843,55 @@ standing discipline — CI verification is owed at the release pass,
 especially the Windows MSYS2 cargo step and macOS bundle copy),
 and on-device chunked-asset fetch. If a platform's library is
 missing in a build, the Dart fallback keeps verification intact.
+
+## 23. Rust core integration, slice 2: EIP-55 + address codec (2026-12-14)
+
+EIP-55 and the address codec are wired to the Rust core behind
+the existing Dart APIs; call sites (bridgeLockToEth, Exchange
+card, agent tools via wallet core) are untouched. Crate
+unchanged — every FFI symbol already existed.
+- `checkEthRecipient`/`toChecksumAddress`
+  (lib/utils/eth_address.dart): Rust primary, Dart fallback with
+  identical classification semantics — the R-1 hard-block /
+  warn / valid behaviour does not change by one case. Trimming
+  happens in Dart first on both paths; inputs that cannot cross
+  the C ABI without drift (NUL bytes, non-ASCII, interior
+  whitespace — `isRustCoreSafeString`) always take the Dart path.
+  Every address that could verify is printable ASCII.
+- `base58Encode`/`octraAddressFromPubKey` (lib/address.dart):
+  Rust primary, Dart fallback, quirks preserved (no leading-'1'
+  padding, all-zero → '', empty input throws FormatException).
+  New shared `isPlausibleOctraAddress` (trim + oct + 40..64,
+  charset deliberately unverified) rewires the two call sites
+  that already trimmed first (addWatchWallet, addContact) with
+  identical behaviour; non-ASCII input takes the Dart path
+  (byte vs UTF-16 length). Left unswapped, semantics differ:
+  home.dart `_looksLikeOctraAddress` (no trim) and circles.dart
+  `parseCircleId` (checks the post-`oct://`-strip value
+  untrimmed). Base58 decode exists only in the binding + tests —
+  the wallet has no Dart decoder call site.
+- `isValidCircleId` (lib/circle_server.dart): Rust primary,
+  regex fallback, identical accept/reject (W2-2 surface —
+  differential table incl. 0/O/I/l, wrong length, trailing
+  newline, NUL, non-ASCII).
+- `WalletController.deriveCircleId`: Rust primary, Dart
+  fallback. The Rust derivation is now cross-checked against a
+  real on-chain deploy — source circle
+  octB596DsJ5aBeKiQ3jmWKhq3pVqULc7jgVWfsEG76uPQLJ reproduced
+  from owner + nonce 4 + descriptor body — closing the spike's
+  "verified vs transcription only" gap. NUL-containing inputs
+  take the Dart path.
+- A stale library missing any expected symbol fails the whole
+  load (all lookups in the constructor), so no surface can
+  half-wire; fallback logging is once per surface per process.
+Verified locally: cargo test 20/20 (crate unchanged); flutter
+analyze clean (wallet + Studio); flutter test 34/34 with the
+Rust library loaded AND 34/34 without it — new
+test/rust_core_slice2_test.dart differential-tests both paths
+(official EIP-55 vectors, classification table, base58 quirks +
+200 random encodings + decode round-trips, circle-id table,
+plausible-address table, on-chain deriveCircleId vector + 100
+randomized derivations). Studio tests 4/4.
+NOT verified: CI builds per platform (still owed at the release
+pass, as §22) and on-device behaviour. Sealed module remains
+unwired (next slice).

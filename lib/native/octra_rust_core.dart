@@ -4,7 +4,8 @@
 ///
 /// Wired surfaces: hash-verified chunk reassembly (slice 1,
 /// security finding (c)), EIP-55 recipient checks and the address
-/// codec (slice 2), sealed-circle crypto (slice 3).
+/// codec (slice 2), sealed-circle crypto (slice 3), vault crypto
+/// (slice 4).
 ///
 /// Loading mirrors the PVAC bridge. `OCTRA_RUST_CORE_LIB` overrides
 /// the library path (tests / local dev). A failed load is NOT fatal:
@@ -101,6 +102,12 @@ typedef _SealedUnsealC = Int32 Function(
     Pointer<Utf8>,
     Pointer<Pointer<Uint8>>,
     Pointer<Size>);
+typedef _VaultDeriveKeyC = Int32 Function(
+    Pointer<Utf8>, Pointer<Uint8>, Size, Pointer<Uint8>);
+typedef _VaultEncryptC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint8>,
+    Size, Pointer<Uint8>, Pointer<Pointer<Uint8>>, Pointer<Size>);
+typedef _VaultDecryptC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint8>,
+    Size, Pointer<Pointer<Uint8>>, Pointer<Size>);
 
 class OctraRustCore {
   OctraRustCore._(DynamicLibrary lib)
@@ -176,7 +183,21 @@ class OctraRustCore {
                 Pointer<Utf8>,
                 Pointer<Utf8>,
                 Pointer<Pointer<Uint8>>,
-                Pointer<Size>)>('octra_core_sealed_unseal');
+                Pointer<Size>)>('octra_core_sealed_unseal'),
+        _vaultDeriveKey = lib.lookupFunction<
+            _VaultDeriveKeyC,
+            int Function(Pointer<Utf8>, Pointer<Uint8>, int,
+                Pointer<Uint8>)>('octra_core_vault_derive_key'),
+        _vaultEncrypt = lib.lookupFunction<
+            _VaultEncryptC,
+            int Function(Pointer<Uint8>, int, Pointer<Uint8>, int,
+                Pointer<Uint8>, Pointer<Pointer<Uint8>>, Pointer<Size>)>(
+            'octra_core_vault_encrypt'),
+        _vaultDecrypt = lib.lookupFunction<
+            _VaultDecryptC,
+            int Function(Pointer<Uint8>, int, Pointer<Uint8>, int,
+                Pointer<Pointer<Uint8>>, Pointer<Size>)>(
+            'octra_core_vault_decrypt');
 
   static OctraRustCore? _cached;
   static bool _loadAttempted = false;
@@ -297,6 +318,12 @@ class OctraRustCore {
       Pointer<Utf8>,
       Pointer<Pointer<Uint8>>,
       Pointer<Size>) _sealedUnseal;
+  final int Function(Pointer<Utf8>, Pointer<Uint8>, int, Pointer<Uint8>)
+      _vaultDeriveKey;
+  final int Function(Pointer<Uint8>, int, Pointer<Uint8>, int, Pointer<Uint8>,
+      Pointer<Pointer<Uint8>>, Pointer<Size>) _vaultEncrypt;
+  final int Function(Pointer<Uint8>, int, Pointer<Uint8>, int,
+      Pointer<Pointer<Uint8>>, Pointer<Size>) _vaultDecrypt;
 
   Never _throw(int code) {
     final ptr = _lastError();
@@ -507,6 +534,60 @@ class OctraRustCore {
           passphrase.toNativeUtf8(allocator: alloc),
           ciphertextB64.toNativeUtf8(allocator: alloc),
           expectedHash.toNativeUtf8(allocator: alloc),
+          out,
+          outLen,
+        );
+        if (code != 0) _throw(code);
+        final result = Uint8List.fromList(out.value.asTypedList(outLen.value));
+        _freeBytes(out.value, outLen.value);
+        return result;
+      });
+
+  /// PBKDF2-HMAC-SHA256(pin, salt, 150k) -> 32-byte vault key.
+  /// Byte-identical to Dart's deriveVaultKeyFromPin (fixture-
+  /// proven in the crate's vault_vectors tests).
+  Uint8List vaultDeriveKey(String pin, Uint8List salt) => using((alloc) {
+        final out = alloc<Uint8>(32);
+        final code = _vaultDeriveKey(pin.toNativeUtf8(allocator: alloc),
+            _copyBytes(salt, alloc), salt.length, out);
+        if (code != 0) _throw(code);
+        return Uint8List.fromList(out.asTypedList(32));
+      });
+
+  /// Encrypts [plaintext] under a 32-byte [key]; returns the
+  /// packed blob (nonce || ciphertext || tag). Random nonce
+  /// unless [nonce] (12 bytes) is supplied.
+  Uint8List vaultEncrypt(Uint8List key, Uint8List plaintext,
+          {Uint8List? nonce}) =>
+      using((alloc) {
+        final out = alloc<Pointer<Uint8>>();
+        final outLen = alloc<Size>();
+        final code = _vaultEncrypt(
+          _copyBytes(key, alloc),
+          key.length,
+          _copyBytes(plaintext, alloc),
+          plaintext.length,
+          nonce == null ? nullptr : _copyBytes(nonce, alloc),
+          out,
+          outLen,
+        );
+        if (code != 0) _throw(code);
+        final result = Uint8List.fromList(out.value.asTypedList(outLen.value));
+        _freeBytes(out.value, outLen.value);
+        return result;
+      });
+
+  /// Decrypts a packed vault [blob] under a 32-byte [key].
+  /// Throws [OctraRustCoreException] (-30 decrypt failed,
+  /// -31 invalid payload) on any failure.
+  Uint8List vaultDecrypt(Uint8List key, Uint8List blob) => using((alloc) {
+        final out = alloc<Pointer<Uint8>>();
+        final outLen = alloc<Size>();
+        final code = _vaultDecrypt(
+          _copyBytes(key, alloc),
+          key.length,
+          _copyBytes(blob, alloc),
+          blob.length,
           out,
           outLen,
         );

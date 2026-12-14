@@ -17,9 +17,13 @@
 //! - [`chunks`] — hash-verified chunked-asset reassembly (fix for
 //!   security finding (c): the Dart length-only check passed
 //!   corrupted chunks).
+//! - [`vault`] — wallet vault crypto (AES-256-GCM +
+//!   PBKDF2-HMAC-SHA256 150k PIN keys), port of
+//!   `lib/utils/vault.dart`; byte-compatible with existing vaults.
 
 pub mod address;
 pub mod chunks;
 pub mod eip55;
 pub mod ffi;
 pub mod sealed;
+pub mod vault;

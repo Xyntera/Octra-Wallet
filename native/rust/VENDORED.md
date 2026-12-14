@@ -22,6 +22,11 @@ exist publicly — only browser WASM). PVAC remains the C++ core in
   tests only; production uses the random-nonce seal. Mirrored in
   the local octra-core-rust working copy; upstream repo needs a
   sync commit (pending Abdurahman's push approval).
+- `src/vault.rs` + `tests/vault_vectors.rs` + vault FFI
+  (2026-12-14, slice 4): vault crypto module, byte-compatible
+  with existing user vaults (Dart-generated known-answer
+  fixtures). Mirrored in the local octra-core-rust working copy;
+  same pending upstream sync.
 - Build scripts (`build_*.sh`) are wallet-repo glue, not upstream.
 - `dart/octra_core.dart`, `examples/`, `tools/`, `SPIKE.md` from
   upstream are not vendored; the Dart binding lives in

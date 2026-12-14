@@ -21,6 +21,7 @@
 //!   -14 chunk size mismatch, -15 chunk hash mismatch,
 //!   -16 total size mismatch, -17 total hash mismatch
 //! - address: -20 empty input, -21 invalid base58 character
+//! - vault: -30 decrypt failed, -31 invalid payload
 //! - generic: -100 null/invalid argument, -101 invalid UTF-8
 
 use std::cell::RefCell;
@@ -478,6 +479,129 @@ pub unsafe extern "C" fn octra_core_chunks_reassemble(
                 0
             }
             Err(e) => chunk_code(&e),
+        }
+    }))
+    .unwrap_or(-100)
+}
+
+// ── vault ───────────────────────────────────────────────────────────
+
+fn vault_code(e: &crate::vault::VaultError) -> i32 {
+    set_last_error(e.to_string());
+    match e {
+        crate::vault::VaultError::DecryptFailed => -30,
+        crate::vault::VaultError::InvalidPayload => -31,
+    }
+}
+
+/// vault_derive_key -> status; writes the 32-byte PBKDF2 key to
+/// `out_key` (caller-allocated, exactly 32 bytes).
+///
+/// # Safety
+/// Valid C string; salt valid for its length; out_key writable
+/// for 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_vault_derive_key(
+    pin: *const c_char,
+    salt: *const u8,
+    salt_len: usize,
+    out_key: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(pin) = cstr(pin) else { return -100 };
+        let Ok(salt) = bytes(salt, salt_len) else {
+            return -100;
+        };
+        if out_key.is_null() {
+            set_last_error("null out_key argument".into());
+            return -100;
+        }
+        let key = crate::vault::derive_vault_key(pin, salt);
+        std::ptr::copy_nonoverlapping(key.as_ptr(), out_key, 32);
+        0
+    }))
+    .unwrap_or(-100)
+}
+
+/// vault_encrypt -> status; on success out buffer is
+/// Rust-allocated packed blob (nonce || ciphertext || tag).
+/// `nonce` may be null for a random nonce; otherwise it must
+/// point to exactly 12 bytes. Key must be exactly 32 bytes.
+///
+/// # Safety
+/// Buffers valid for their lengths; outs writable.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_vault_encrypt(
+    key: *const u8,
+    key_len: usize,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    nonce: *const u8,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Ok(key), Ok(pt)) = (bytes(key, key_len), bytes(plaintext, plaintext_len))
+        else {
+            return -100;
+        };
+        let Ok(key_arr) = <&[u8; 32]>::try_from(key) else {
+            set_last_error("vault key must be 32 bytes".into());
+            return -100;
+        };
+        let nonce_arr;
+        let nonce_ref = if nonce.is_null() {
+            None
+        } else {
+            match bytes(nonce, 12) {
+                Ok(n) => {
+                    nonce_arr = <[u8; 12]>::try_from(n).expect("12 bytes");
+                    Some(&nonce_arr)
+                }
+                Err(code) => return code,
+            }
+        };
+        let blob = crate::vault::vault_encrypt(key_arr, pt, nonce_ref);
+        let ptr = leak_bytes(blob, out_len);
+        if !out.is_null() {
+            *out = ptr;
+        }
+        0
+    }))
+    .unwrap_or(-100)
+}
+
+/// vault_decrypt -> status; on success out buffer is
+/// Rust-allocated plaintext. Key must be exactly 32 bytes.
+///
+/// # Safety
+/// Buffers valid for their lengths; outs writable.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_vault_decrypt(
+    key: *const u8,
+    key_len: usize,
+    blob: *const u8,
+    blob_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Ok(key), Ok(blob)) = (bytes(key, key_len), bytes(blob, blob_len)) else {
+            return -100;
+        };
+        let Ok(key_arr) = <&[u8; 32]>::try_from(key) else {
+            set_last_error("vault key must be 32 bytes".into());
+            return -100;
+        };
+        match crate::vault::vault_decrypt(key_arr, blob) {
+            Ok(pt) => {
+                let ptr = leak_bytes(pt, out_len);
+                if !out.is_null() {
+                    *out = ptr;
+                }
+                0
+            }
+            Err(e) => vault_code(&e),
         }
     }))
     .unwrap_or(-100)

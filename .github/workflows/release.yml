@@ -142,7 +142,9 @@ jobs:
         run: flutter build linux --release
 
       - name: Verify bundled native core
-        run: test -f build/linux/x64/release/bundle/lib/liboctra_core.so
+        run: |
+          test -f build/linux/x64/release/bundle/lib/liboctra_core.so
+          test -f build/linux/x64/release/bundle/lib/liboctra_rust_core.so
 
       - name: Package tar.gz bundle
         run: |
@@ -231,6 +233,7 @@ jobs:
       - name: Build Rust core DLL
         shell: msys2 {0}
         run: |
+          export PATH="$(cygpath -u "${USERPROFILE:-C:\\Users\\runneradmin}")/.cargo/bin:$PATH"
           rustup target add x86_64-pc-windows-gnu
           ./native/rust/build_windows.sh
 
@@ -252,6 +255,10 @@ jobs:
         run: |
           if (!(Test-Path "build/windows/x64/runner/Release/octra_core.dll")) {
             Write-Error "octra_core.dll missing from bundle"
+            exit 1
+          }
+          if (!(Test-Path "build/windows/x64/runner/Release/octra_rust_core.dll")) {
+            Write-Error "octra_rust_core.dll missing from bundle"
             exit 1
           }
 
@@ -379,6 +386,7 @@ jobs:
       - name: Build Rust core DLL
         shell: msys2 {0}
         run: |
+          export PATH="$(cygpath -u "${USERPROFILE:-C:\\Users\\runneradmin}")/.cargo/bin:$PATH"
           rustup target add x86_64-pc-windows-gnu
           ./native/rust/build_windows.sh
 
@@ -403,6 +411,10 @@ jobs:
         run: |
           if (!(Test-Path "build/windows/x64/runner/Release/octra_core.dll")) {
             Write-Error "octra_core.dll missing from OctraStudio bundle"
+            exit 1
+          }
+          if (!(Test-Path "build/windows/x64/runner/Release/octra_rust_core.dll")) {
+            Write-Error "octra_rust_core.dll missing from OctraStudio bundle"
             exit 1
           }
 
@@ -477,7 +489,9 @@ jobs:
         run: flutter build linux --release
 
       - name: Verify bundled native core
-        run: test -f apps/octra_studio/build/linux/x64/release/bundle/lib/liboctra_core.so
+        run: |
+          test -f apps/octra_studio/build/linux/x64/release/bundle/lib/liboctra_core.so
+          test -f apps/octra_studio/build/linux/x64/release/bundle/lib/liboctra_rust_core.so
 
       - name: Package tar.gz bundle
         working-directory: apps/octra_studio

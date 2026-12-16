@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto_hash;
+
 /// Pure policy/spec table for the circle-page bridge.
 ///
 /// The method names, grant scopes, required payload fields, node RPC
@@ -349,34 +351,18 @@ String circleBridgeGrantText(String circleId, String scope) {
 /// (which would answer them without per-call confirmation) or a
 /// write classification (which would answer them at all).
 const circleBridgeDeferredMethods = <String>{
-  // Signed quote, not a payment — but still a signature over
-  // page-chosen terms, and there is no compute controller API in
-  // this app to reuse. Deferred, not grant-cached.
+  // Signed compute quote, not a payment — but answering it
+  // safely needs the whole upstream flow ported: the signed
+  // intent digest framing, node-status/validator-proof binding,
+  // up to six minutes of signed status polling, and receipt
+  // verification of the finished result against the validator
+  // set proof (webcli lib/resource_compute_intent.hpp, ~1000
+  // lines). Returning an unverified result would be weaker than
+  // upstream, and the submit/poll shapes cannot be validated
+  // read-only (no executor to test against; submit is
+  // state-changing). Deferred until that port can be verified,
+  // never grant-cached.
   'compute.request',
-  // Low-level runtime writes (signed transactions).
-  'sealed_slot.put',
-  'sealed_state.put',
-  'slot_policy.put',
-  'state_policy.put',
-  'state_descriptor.put',
-  'balance_cell.put',
-  'register_cell.put',
-  'object.policy.define',
-  'object.bind',
-  'object.member.attach',
-  'object.member.detach',
-  'object.transition.apply',
-  'transport_policy.put',
-  'hfhe_policy.put',
-  'key_policy.put',
-  'key.grant',
-  'key.extend',
-  'key.revoke',
-  'key.erase',
-  'outbox.open',
-  'ingress.commit',
-  'relay.claim',
-  'relay.cancel',
   // FHE surface: fhe.decrypt is plaintext disclosure (upstream
   // itself throws 'circle plaintext disclosure disabled'); the
   // rest have no controller API here and need a dedicated
@@ -423,13 +409,46 @@ const circleBridgeDeferredMethods = <String>{
 //     cancellation error shape.
 // ---------------------------------------------------------------------------
 
-/// Bridge methods that sign. `program.call` predates this wave and
-/// keeps its own confirmation; the other three are wave 3.
+/// Low-level runtime writes (wave 5): signed zero-amount
+/// transactions to the opened circle, prepared by
+/// [prepareBridgeRuntimeWrite]. Object writes ride `circle_call`
+/// native methods; the rest carry their own op_type and a JSON
+/// message, exactly as webcli's server handlers build them.
+const circleBridgeRuntimeWriteMethods = <String>{
+  'sealed_slot.put',
+  'sealed_state.put',
+  'slot_policy.put',
+  'state_policy.put',
+  'state_descriptor.put',
+  'balance_cell.put',
+  'register_cell.put',
+  'transport_policy.put',
+  'hfhe_policy.put',
+  'key_policy.put',
+  'key.grant',
+  'key.extend',
+  'key.revoke',
+  'key.erase',
+  'outbox.open',
+  'ingress.commit',
+  'relay.claim',
+  'relay.cancel',
+  'object.policy.define',
+  'object.bind',
+  'object.member.attach',
+  'object.member.detach',
+  'object.transition.apply',
+};
+
+/// Bridge methods that sign. `program.call` predates wave 3 and
+/// keeps its own confirmation; asset_plain/deploy/wallet.send
+/// are wave 3; the runtime writes are wave 5.
 const circleBridgeWriteMethods = <String>{
   'program.call',
   'circle.asset_plain',
   'circle.deploy',
   'wallet.send',
+  ...circleBridgeRuntimeWriteMethods,
 };
 
 /// Bridge reads answered without any consent grant (webcli's
@@ -838,5 +857,791 @@ BridgeWalletSendWrite prepareBridgeWalletSend(Map<String, dynamic> payload) {
     to: to,
     amountText: amountText,
     amountRawOu: amountRawOu,
+  );
+}
+
+// --- Low-level runtime writes (wave 5) --------------------------------------
+//
+// The 23 writes webcli answers through postWrite: zero-amount
+// signed transactions to the opened circle. Field allowlists,
+// required-field errors, op_types, native method names, params
+// order and default fees mirror webcli's circles.js postWrite +
+// main.cpp handlers exactly; the confirmation model does not
+// (upstream layers a session grant under a PIN prompt showing
+// only method/circle/fee — here every write is prepared, frozen
+// and confirmed per call with the full signed message/params).
+//
+// A prepared write is the exact transaction content: op_type,
+// encrypted_data (ciphertext base64 or native method name) and
+// the JSON message / params array. The dialog shows that
+// content verbatim (ciphertext by length + SHA-256, as with
+// asset uploads); execution signs this value, never a re-read
+// of page input. Relay claim/cancel additionally embed a wallet
+// signature over a subject string built from frozen fields —
+// the dialog shows that subject, and the controller signs it at
+// execution time with the re-checked signing wallet.
+
+/// Upstream CIRCLE_ASSET_MAX_B64_BYTES: base64 cap for a 32 MiB
+/// ciphertext body.
+const bridgeCiphertextMaxB64Chars = ((33554432 + 2) ~/ 3) * 4;
+
+/// Display bound for a signed message/params JSON shown in the
+/// confirmation dialog (upstream callTerms' params limit). A
+/// payload whose signed content cannot be shown in full is
+/// refused before any prompt, never truncated into a yes.
+const bridgeRuntimeWriteMaxMessageChars = 65536;
+
+class BridgeRuntimeWrite {
+  const BridgeRuntimeWrite({
+    required this.method,
+    required this.circleId,
+    required this.opType,
+    required this.action,
+    required this.feeOu,
+    required this.referenceFeeOu,
+    required this.feeExceedsReference,
+    this.encryptedData,
+    this.messageFields,
+    this.params,
+    this.relaySubject,
+    this.ciphertextB64Chars,
+    this.ciphertextSha256,
+    this.extraDetailLines = const [],
+  });
+
+  final String method;
+
+  /// Always the opened circle — runtime writes cannot target
+  /// another circle, session-created or otherwise.
+  final String circleId;
+
+  /// Transaction op_type (`circle_call` for object writes).
+  final String opType;
+
+  /// Dialog verb phrase following "This circle app wants to".
+  final String action;
+  final int feeOu;
+  final int referenceFeeOu;
+  final bool feeExceedsReference;
+
+  /// Ciphertext base64 for cell/slot puts, native method name
+  /// for object writes, null otherwise.
+  final String? encryptedData;
+
+  /// Signed JSON message fields (allowlisted, frozen). Relay
+  /// writes gain their `signature` field at execution; every
+  /// other field is final here.
+  final Map<String, dynamic>? messageFields;
+
+  /// Signed params array for object native calls.
+  final List<dynamic>? params;
+
+  /// Exact subject the wallet signs into the message for
+  /// relay.claim / relay.cancel, else null.
+  final String? relaySubject;
+
+  final int? ciphertextB64Chars;
+  final String? ciphertextSha256;
+  final List<String> extraDetailLines;
+
+  String get messageJson => jsonEncode(messageFields);
+  String get paramsJson => jsonEncode(params);
+
+  /// Confirmation detail lines carrying every signed value:
+  /// method, target, operation, the full message/params JSON,
+  /// ciphertext identity, relay subject, zero transfer amount.
+  List<String> get detailLines => [
+        'Method: $method',
+        'Target circle: $circleId',
+        if (params != null) 'Native method: $encryptedData',
+        'Operation: $opType',
+        if (ciphertextB64Chars != null)
+          'Ciphertext: $ciphertextB64Chars base64 chars, '
+              'SHA-256 of base64 text: $ciphertextSha256',
+        if (messageFields != null) 'Signed message: $messageJson',
+        if (params != null) 'Signed params: $paramsJson',
+        if (relaySubject != null) 'Wallet signature over: $relaySubject',
+        ...extraDetailLines,
+        'Transfer amount: 0 ou (fee only)',
+      ];
+}
+
+/// Canonical JSON with recursively sorted object keys — the
+/// dump webcli's nlohmann::json produces, which is what
+/// `proof_receipt_hash` is computed over upstream.
+String bridgeCanonicalJson(Object? value) {
+  if (value is Map) {
+    final keys = value.keys.map((k) => k.toString()).toList()..sort();
+    return '{${keys.map((k) => '${jsonEncode(k)}:'
+        '${bridgeCanonicalJson(value[k])}').join(',')}}';
+  }
+  if (value is List) {
+    return '[${value.map(bridgeCanonicalJson).join(',')}]';
+  }
+  return jsonEncode(value);
+}
+
+/// Validates and freezes one runtime write. [signingAddress] is
+/// the wallet that will sign (relay writes embed it as relay_id
+/// and in the signed subject, so it is part of the prepared
+/// value the user confirms). [feeOfRawBytes] is the asset fee
+/// table, used for the ciphertext-size default fee exactly as
+/// upstream postWrite computes its base fee.
+BridgeRuntimeWrite prepareBridgeRuntimeWrite({
+  required String method,
+  required String activeCircleId,
+  required String signingAddress,
+  required Map<String, dynamic> payload,
+  required int Function(int rawBytes) feeOfRawBytes,
+}) {
+  if (!circleBridgeRuntimeWriteMethods.contains(method)) {
+    throw StateError('This circle asked for "$method", which this '
+        'build does not support yet.');
+  }
+  // Page pinned to its opened circle (upstream
+  // requireBridgeCircleId): any address override, or a circle_id
+  // naming another circle, is denied before anything else.
+  final addressOverride = payload['address'];
+  if (addressOverride != null &&
+      addressOverride != false &&
+      addressOverride.toString().isNotEmpty) {
+    throw StateError('bridge target override denied');
+  }
+  final requestedCircle = payload['circle_id'];
+  if (requestedCircle != null &&
+      requestedCircle.toString().isNotEmpty &&
+      requestedCircle.toString() != activeCircleId) {
+    throw StateError('bridge target override denied');
+  }
+
+  String reqString(String field, String requiredError) {
+    final value = payload[field];
+    if (value is! String || value.isEmpty) {
+      throw StateError(requiredError);
+    }
+    return value;
+  }
+
+  // Optional string upstream reads with body.value<string>(""):
+  // absent/empty omits the field; a non-string is refused here
+  // (upstream's handler throws on the type mismatch).
+  String optString(String field) {
+    final value = payload[field];
+    if (value == null) return '';
+    if (value is! String) {
+      throw StateError('$method field invalid: $field');
+    }
+    return value;
+  }
+
+  // Upstream read_optional_scalar: string or integer epoch,
+  // rendered as text; anything else (or empty) omits the field.
+  String optScalar(String field) {
+    final value = payload[field];
+    if (value is String) return value;
+    if (value is int) return value.toString();
+    return '';
+  }
+
+  String reqScalar(String field, String requiredError) {
+    final value = optScalar(field);
+    if (value.isEmpty) throw StateError(requiredError);
+    return value;
+  }
+
+  bool optBool(String field) {
+    final value = payload[field];
+    if (value == null) return false;
+    if (value is! bool) {
+      throw StateError('$method field invalid: $field');
+    }
+    return value;
+  }
+
+  // Fields upstream copies verbatim when present (any JSON
+  // value). The copy is deep-frozen through a JSON round trip so
+  // later page mutation cannot reach the prepared value, and
+  // non-JSON values are refused.
+  void copyVerbatim(Map<String, dynamic> into, List<String> fields) {
+    for (final field in fields) {
+      if (!payload.containsKey(field)) continue;
+      try {
+        into[field] = jsonDecode(jsonEncode(payload[field]));
+      } catch (_) {
+        throw StateError('$method field invalid: $field');
+      }
+    }
+  }
+
+  void putOpt(Map<String, dynamic> into, String field, String value) {
+    if (value.isNotEmpty) into[field] = value;
+  }
+
+  String? ciphertext;
+  String ciphertextField(String requiredError) {
+    final value = reqString('ciphertext_b64', requiredError);
+    if (value.length > bridgeCiphertextMaxB64Chars) {
+      throw StateError('circle asset body exceeds max encoded size');
+    }
+    ciphertext = value;
+    return value;
+  }
+
+  // Upstream circle_cell_proof_payload (balance/register cells).
+  void cellProof(Map<String, dynamic> into) {
+    copyVerbatim(into, const [
+      'proof_kind',
+      'zero_proof',
+      'range_proof',
+      'amount_commitment',
+      'intent_id',
+    ]);
+    if (!payload.containsKey('proof_receipt')) {
+      if (payload.containsKey('proof_receipt_hash')) {
+        throw StateError('proof_receipt_hash requires proof_receipt');
+      }
+      return;
+    }
+    final receipt = payload['proof_receipt'];
+    if (receipt is! Map) {
+      throw StateError('proof_receipt must be an object');
+    }
+    final frozen = jsonDecode(jsonEncode(receipt)) as Map<String, dynamic>;
+    final hash = crypto_hash.sha256
+        .convert(utf8.encode(bridgeCanonicalJson(frozen)))
+        .toString();
+    if (payload.containsKey('proof_receipt_hash') &&
+        payload['proof_receipt_hash'].toString() != hash) {
+      throw StateError('proof_receipt_hash does not match proof_receipt');
+    }
+    into['proof_receipt'] = frozen;
+    into['proof_receipt_hash'] = hash;
+  }
+
+  // Shared optional tail of the two cell puts.
+  void cellTail(Map<String, dynamic> into) {
+    copyVerbatim(into, const [
+      'content_type',
+      'encoding',
+      'padding_class',
+      'delivery_key_id',
+    ]);
+    putOpt(into, 'activate_after_epoch', optScalar('activate_after_epoch'));
+    putOpt(into, 'expire_after_epoch', optScalar('expire_after_epoch'));
+    copyVerbatim(into, const [
+      'metadata_mode',
+      'codec',
+      'schema_hash',
+      'subject_addr',
+      'mutable_state',
+      'hfhe_profile',
+    ]);
+    cellProof(into);
+  }
+
+  var opType = '';
+  var action = '';
+  Map<String, dynamic>? message;
+  List<dynamic>? params;
+  String? encryptedData;
+  String? relaySubject;
+  var extraLines = const <String>[];
+
+  switch (method) {
+    case 'sealed_slot.put':
+    case 'sealed_state.put':
+      // Both bridge methods land on upstream's sealed_slot_put
+      // handler; exactly one of slot_ref/state_ref names the
+      // target, whichever method the page called.
+      const required = 'circle_id, content_type, ciphertext_b64, '
+          'key_id, and plaintext_hash required';
+      final slotRef = optString('slot_ref');
+      final stateRef = optString('state_ref');
+      final contentType = reqString('content_type', required);
+      ciphertextField(required);
+      final keyId = reqString('key_id', required);
+      final plaintextHash = reqString('plaintext_hash', required);
+      if ((slotRef.isEmpty && stateRef.isEmpty) ||
+          (slotRef.isNotEmpty && stateRef.isNotEmpty)) {
+        throw StateError('provide exactly one of slot_ref or state_ref');
+      }
+      opType = 'circle_sealed_slot_put';
+      action = method == 'sealed_slot.put'
+          ? 'write a sealed slot'
+          : 'write sealed state';
+      message = <String, dynamic>{
+        if (slotRef.isNotEmpty) 'slot_ref': slotRef,
+        if (stateRef.isNotEmpty) 'state_ref': stateRef,
+        'content_type': contentType,
+        'key_id': keyId,
+        'plaintext_hash': plaintextHash,
+      };
+      putOpt(message, 'encoding', optString('encoding'));
+      putOpt(message, 'padding_class', optString('padding_class'));
+      putOpt(
+          message, 'activate_after_epoch', optScalar('activate_after_epoch'));
+      putOpt(message, 'expire_after_epoch', optScalar('expire_after_epoch'));
+      putOpt(message, 'metadata_mode', optString('metadata_mode'));
+      encryptedData = ciphertext;
+    case 'slot_policy.put':
+    case 'state_policy.put':
+      final slotRef = optString('slot_ref');
+      final stateRef = optString('state_ref');
+      if ((slotRef.isEmpty && stateRef.isEmpty) ||
+          (slotRef.isNotEmpty && stateRef.isNotEmpty)) {
+        throw StateError('provide exactly one of slot_ref or state_ref');
+      }
+      opType = 'circle_slot_policy_put';
+      action = method == 'slot_policy.put'
+          ? 'set a slot policy'
+          : 'set a state policy';
+      message = <String, dynamic>{
+        if (slotRef.isNotEmpty) 'slot_ref': slotRef,
+        if (stateRef.isNotEmpty) 'state_ref': stateRef,
+      };
+      putOpt(message, 'delivery_key_id', optString('delivery_key_id'));
+      putOpt(
+          message, 'activate_after_epoch', optScalar('activate_after_epoch'));
+      putOpt(message, 'expire_after_epoch', optScalar('expire_after_epoch'));
+      if (optBool('tombstone')) message['tombstone'] = true;
+      if (optBool('revoked')) message['revoked'] = true;
+    case 'state_descriptor.put':
+      const required = 'circle_id and state_ref required';
+      opType = 'circle_state_descriptor_put';
+      action = 'set a state descriptor';
+      message = <String, dynamic>{
+        'state_ref': reqString('state_ref', required),
+      };
+      copyVerbatim(message, const [
+        'state_class',
+        'codec',
+        'schema_hash',
+        'subject_addr',
+        'hfhe_profile',
+        'mutable_state',
+      ]);
+    case 'balance_cell.put':
+      const required = 'circle_id, state_ref, ciphertext_b64, key_id, '
+          'plaintext_hash, ciphertext_commitment, and '
+          'amount_commitment required';
+      final stateRef = reqString('state_ref', required);
+      ciphertextField(required);
+      opType = 'circle_balance_cell_put';
+      action = 'write a balance cell';
+      message = <String, dynamic>{
+        'state_ref': stateRef,
+        'key_id': reqString('key_id', required),
+        'plaintext_hash': reqString('plaintext_hash', required),
+        'ciphertext_commitment': reqString('ciphertext_commitment', required),
+        'amount_commitment': reqString('amount_commitment', required),
+      };
+      cellTail(message);
+      encryptedData = ciphertext;
+    case 'register_cell.put':
+      const required = 'circle_id, state_ref, ciphertext_b64, key_id, '
+          'plaintext_hash, and ciphertext_commitment required';
+      final stateRef = reqString('state_ref', required);
+      ciphertextField(required);
+      opType = 'circle_register_cell_put';
+      action = 'write a register cell';
+      message = <String, dynamic>{
+        'state_ref': stateRef,
+        'key_id': reqString('key_id', required),
+        'plaintext_hash': reqString('plaintext_hash', required),
+        'ciphertext_commitment': reqString('ciphertext_commitment', required),
+      };
+      cellTail(message);
+      encryptedData = ciphertext;
+    case 'transport_policy.put':
+      opType = 'circle_transport_policy_put';
+      action = 'set the transport policy';
+      message = <String, dynamic>{};
+      copyVerbatim(message, const [
+        'relay_mode',
+        'lease_class',
+        'claim_strategy',
+        'claim_topology',
+        'quorum_mode',
+        'ingress_strategy',
+        'quorum_threshold',
+        'quorum_weight_threshold',
+        'max_active_claims',
+        'relay_allowlist',
+        'relay_weights',
+        'max_claim_window_epochs',
+        'max_response_bytes',
+        'require_response_ciphertext',
+        'require_external_receipt',
+        'accepted_result_codes',
+      ]);
+    case 'hfhe_policy.put':
+      opType = 'circle_hfhe_policy_put';
+      action = 'set the HFHE policy';
+      message = <String, dynamic>{};
+      copyVerbatim(message, const [
+        'load_pk_mode',
+        'encrypt_mode',
+        'decrypt_mode',
+        'cipher_arithmetic_mode',
+        'commit_mode',
+        'pedersen_mode',
+        'cipher_serde_mode',
+        'pubkey_serde_mode',
+        'verify_zero_mode',
+        'verify_range_mode',
+        'verify_bound_mode',
+        'proof_receipt_signer_mode',
+        'proof_receipt_class',
+        'pk_allowlist',
+        'require_live_key_policy',
+        'require_receipt_transport_binding',
+        'encrypt_proof',
+        'decrypt_proof',
+      ]);
+    case 'key_policy.put':
+      const required = 'circle_id and key_id required';
+      opType = 'circle_key_policy_put';
+      action = 'set a key policy';
+      message = <String, dynamic>{
+        'key_id': reqString('key_id', required),
+      };
+      copyVerbatim(
+          message, const ['activate_after_epoch', 'expire_after_epoch']);
+      message['revoked'] = optBool('revoked');
+      message['erased'] = optBool('erased');
+    case 'key.grant':
+      const required = 'circle_id and key_id required';
+      opType = 'circle_key_grant';
+      action = 'grant a circle key';
+      message = <String, dynamic>{
+        'key_id': reqString('key_id', required),
+      };
+      copyVerbatim(
+          message, const ['activate_after_epoch', 'expire_after_epoch']);
+    case 'key.extend':
+      const required = 'circle_id, key_id, and expire_after_epoch required';
+      final keyId = reqString('key_id', required);
+      if (!payload.containsKey('expire_after_epoch')) {
+        throw StateError(required);
+      }
+      opType = 'circle_key_extend';
+      action = 'extend a circle key';
+      message = <String, dynamic>{'key_id': keyId};
+      copyVerbatim(message, const ['expire_after_epoch']);
+    case 'key.revoke':
+    case 'key.erase':
+      const required = 'circle_id and key_id required';
+      final keyId = reqString('key_id', required);
+      final erase = method == 'key.erase';
+      opType = erase ? 'circle_key_erase' : 'circle_key_revoke';
+      action = erase ? 'ERASE a circle key' : 'REVOKE a circle key';
+      message = <String, dynamic>{'key_id': keyId};
+      extraLines = [
+        'WARNING: this ${erase ? 'erases' : 'revokes'} key "$keyId" '
+            'for this circle. Sealed data under it may become '
+            'unreadable.',
+      ];
+    case 'outbox.open':
+      const required = 'circle_id, intent_id, expiry_epoch, '
+          'relay_policy_hash, payload_hash, max_response_bytes, '
+          'and fee_budget required';
+      opType = 'circle_outbox_open';
+      action = 'open an outbox intent';
+      message = <String, dynamic>{
+        'intent_id': reqString('intent_id', required),
+        'expiry_epoch': reqScalar('expiry_epoch', required),
+        'relay_policy_hash': reqString('relay_policy_hash', required),
+        'payload_hash': reqString('payload_hash', required),
+        'max_response_bytes': reqScalar('max_response_bytes', required),
+        'fee_budget': reqScalar('fee_budget', required),
+      };
+      putOpt(
+          message, 'ciphertext_blob_hash', optString('ciphertext_blob_hash'));
+      putOpt(message, 'delivery_key_id', optString('delivery_key_id'));
+      putOpt(message, 'route_hint', optString('route_hint'));
+      putOpt(
+          message, 'callback_policy_hash', optString('callback_policy_hash'));
+      extraLines = [
+        'Fee budget authorized in the signed message: '
+            '${message['fee_budget']} (relay fees may be drawn '
+            'against it)',
+      ];
+    case 'ingress.commit':
+      const required = 'circle_id, intent_id, relay_id, '
+          'ingress_nonce, response_payload_hash, '
+          'response_size_bytes, and signature required';
+      final resultCode = payload['result_code'];
+      if (resultCode != null && resultCode is! int) {
+        throw StateError('$method field invalid: result_code');
+      }
+      opType = 'circle_ingress_commit';
+      action = 'commit an ingress result';
+      message = <String, dynamic>{
+        'intent_id': reqString('intent_id', required),
+        'relay_id': reqString('relay_id', required),
+        'ingress_nonce': reqScalar('ingress_nonce', required),
+        'result_code': resultCode ?? 0,
+        'response_payload_hash': reqString('response_payload_hash', required),
+        'response_size_bytes': reqScalar('response_size_bytes', required),
+        'signature': reqString('signature', required),
+      };
+      putOpt(message, 'response_ciphertext_blob_hash',
+          optString('response_ciphertext_blob_hash'));
+      putOpt(
+          message, 'external_receipt_hash', optString('external_receipt_hash'));
+      extraLines = const [
+        'The signature in the message is supplied by the page '
+            '(the relay\'s), not made by your wallet; your wallet '
+            'signs and pays for this transaction.',
+      ];
+    case 'relay.claim':
+      const required = 'circle_id, intent_id, claim_epoch, and '
+          'claim_expiry_epoch required';
+      final intentId = reqString('intent_id', required);
+      final claimEpoch = reqScalar('claim_epoch', required);
+      final claimExpiry = reqScalar('claim_expiry_epoch', required);
+      opType = 'circle_relay_claim';
+      action = 'claim a relay intent as your wallet';
+      relaySubject = 'octra_circle_relay_claim|$activeCircleId|'
+          '$intentId|$signingAddress|$claimEpoch|$claimExpiry';
+      message = <String, dynamic>{
+        'intent_id': intentId,
+        'relay_id': signingAddress,
+        'claim_epoch': claimEpoch,
+        'claim_expiry_epoch': claimExpiry,
+      };
+    case 'relay.cancel':
+      const required = 'circle_id, intent_id, and cancel_epoch required';
+      const allowedReasons = {
+        'relay_cancelled',
+        'owner_cancelled',
+        'intent_expired',
+        'claim_expired',
+        'claim_set_exhausted',
+        'delivery_key_inactive',
+        'delivery_key_expired',
+        'delivery_key_revoked',
+        'delivery_key_erased',
+      };
+      final intentId = reqString('intent_id', required);
+      final cancelEpoch = reqScalar('cancel_epoch', required);
+      final reasonValue = payload['reason'];
+      if (reasonValue != null && reasonValue is! String) {
+        throw StateError('$method field invalid: reason');
+      }
+      final reason = (reasonValue as String?) ?? 'relay_cancelled';
+      if (!allowedReasons.contains(reason)) {
+        throw StateError('invalid relay cancel reason');
+      }
+      final relatedKeyId = optString('related_key_id');
+      opType = 'circle_relay_cancel';
+      action = 'cancel a relay claim';
+      relaySubject = 'octra_circle_relay_cancel|$activeCircleId|'
+          '$intentId|$signingAddress|$cancelEpoch|$reason|'
+          '$relatedKeyId';
+      message = <String, dynamic>{
+        'intent_id': intentId,
+        'relay_id': signingAddress,
+        'cancel_epoch': cancelEpoch,
+        'reason': reason,
+        if (relatedKeyId.isNotEmpty) 'related_key_id': relatedKeyId,
+      };
+    case 'object.policy.define':
+    case 'object.bind':
+    case 'object.member.attach':
+    case 'object.member.detach':
+    case 'object.transition.apply':
+      // Object writes are circle_call native methods; params are
+      // built from named fields in upstream callTerms order,
+      // with its method/amount override refusals.
+      const nativeMethods = {
+        'object.policy.define': 'define_object_policy_native',
+        'object.bind': 'bind_object_native',
+        'object.member.attach': 'attach_object_member_native',
+        'object.member.detach': 'detach_object_member_native',
+        'object.transition.apply': 'apply_object_transition_native',
+      };
+      final nativeMethod = nativeMethods[method]!;
+      final methodOverride = payload['method'];
+      if (methodOverride != null &&
+          methodOverride.toString().isNotEmpty &&
+          methodOverride.toString() != nativeMethod) {
+        throw StateError('bridge method override denied');
+      }
+      if (payload.containsKey('amount') && payload['amount'] != '0') {
+        throw StateError('management call amount must be zero');
+      }
+      // A page-supplied params array is ignored upstream (params
+      // are built from the named fields, and the dialog shows
+      // the built array); params_raw is refused outright.
+      if (payload.containsKey('params_raw')) {
+        throw StateError('params_raw cannot be combined with params or '
+            'management calls');
+      }
+      String text(String field) {
+        final value = payload[field];
+        if (value == null) return '';
+        if (value is! String) {
+          throw StateError('invalid program field: $field');
+        }
+        return value;
+      }
+
+      int integer(String field) {
+        final value = payload[field];
+        if (value == null) return 0;
+        if (value is! int || value < 0 || value > 2147483647) {
+          throw StateError('invalid program field: $field');
+        }
+        return value;
+      }
+
+      bool boolean(String field) {
+        final value = payload[field];
+        if (value is! bool) {
+          throw StateError('invalid program field: $field');
+        }
+        return value;
+      }
+
+      void requireNonEmpty(List<String> fields, String required) {
+        for (final field in fields) {
+          if (text(field).isEmpty) throw StateError(required);
+        }
+      }
+
+      opType = 'circle_call';
+      encryptedData = nativeMethod;
+      switch (method) {
+        case 'object.policy.define':
+          const required = 'circle_id, object_ref, transition_mode, '
+              'required_proof_kind, member_quorum, allow_detach, '
+              'and allow_root_state_rotation required';
+          requireNonEmpty(
+              const ['object_ref', 'transition_mode', 'required_proof_kind'],
+              required);
+          if (!payload.containsKey('member_quorum')) {
+            throw StateError(required);
+          }
+          action = 'define an object policy';
+          params = [
+            text('object_ref'),
+            text('delivery_key_id'),
+            integer('activate_after_epoch'),
+            integer('expire_after_epoch'),
+            text('transition_mode'),
+            text('required_proof_kind'),
+            integer('member_quorum'),
+            boolean('allow_detach'),
+            boolean('allow_root_state_rotation'),
+          ];
+        case 'object.bind':
+          const required = 'circle_id, object_ref, state_ref, '
+              'transition_ref, and status required';
+          requireNonEmpty(
+              const ['object_ref', 'state_ref', 'transition_ref', 'status'],
+              required);
+          action = 'bind an object';
+          params = [
+            text('object_ref'),
+            text('state_ref'),
+            text('transition_ref'),
+            text('status'),
+          ];
+        case 'object.member.attach':
+          const required = 'circle_id, object_ref, member_ref, '
+              'state_ref, member_kind, state_class, codec, and '
+              'status required';
+          requireNonEmpty(const [
+            'object_ref',
+            'member_ref',
+            'state_ref',
+            'member_kind',
+            'state_class',
+            'codec',
+            'status',
+          ], required);
+          action = 'attach an object member';
+          params = [
+            text('object_ref'),
+            text('member_ref'),
+            text('state_ref'),
+            text('member_kind'),
+            text('state_class'),
+            text('codec'),
+            text('status'),
+          ];
+        case 'object.member.detach':
+          const required = 'circle_id, object_ref, and member_ref required';
+          requireNonEmpty(const ['object_ref', 'member_ref'], required);
+          action = 'detach an object member';
+          params = [text('object_ref'), text('member_ref')];
+        case 'object.transition.apply':
+          const required = 'circle_id, transition_ref, object_ref, '
+              'next_state_ref, status, and intent_id required';
+          requireNonEmpty(const [
+            'transition_ref',
+            'object_ref',
+            'next_state_ref',
+            'status',
+            'intent_id',
+          ], required);
+          action = 'apply an object transition';
+          params = [
+            text('transition_ref'),
+            text('object_ref'),
+            text('previous_state_ref'),
+            text('next_state_ref'),
+            text('member_bundle'),
+            text('touched_members_hash'),
+            text('proof_kind'),
+            text('proof_receipt_hash'),
+            text('status'),
+            text('intent_id'),
+          ];
+      }
+  }
+
+  // The signed content must be showable in full in the dialog.
+  final signedJson = message != null ? jsonEncode(message) : jsonEncode(params);
+  if (signedJson.length > bridgeRuntimeWriteMaxMessageChars) {
+    throw StateError(params != null
+        ? 'program parameters exceed display limit'
+        : '$method message exceeds display limit');
+  }
+
+  // Default fee mirrors upstream postWrite's base fee (and the
+  // node's recommended minimums, probed read-only on devnet
+  // 2026-12-16: 1000 for policy/key/call ops, 3000 for
+  // outbox/ingress, asset table for ciphertext puts). A
+  // page-chosen ou/fee is bounded exactly as wave 3.
+  final ciphertextText = ciphertext;
+  final referenceFeeOu = ciphertextText != null
+      ? feeOfRawBytes(((ciphertextText.length + 3) ~/ 4) * 3)
+      : (method == 'outbox.open' ||
+              method == 'ingress.commit' ||
+              method == 'relay.claim' ||
+              method == 'relay.cancel')
+          ? 3000
+          : 1000;
+  final fee = circleBridgeFeeOu(payload, referenceFeeOu: referenceFeeOu);
+
+  return BridgeRuntimeWrite(
+    method: method,
+    circleId: activeCircleId,
+    opType: opType,
+    action: action,
+    feeOu: fee.feeOu,
+    referenceFeeOu: referenceFeeOu,
+    feeExceedsReference: fee.exceedsReference,
+    encryptedData: encryptedData,
+    messageFields: message,
+    params: params,
+    relaySubject: relaySubject,
+    ciphertextB64Chars: ciphertextText?.length,
+    ciphertextSha256: ciphertextText == null
+        ? null
+        : crypto_hash.sha256.convert(utf8.encode(ciphertextText)).toString(),
+    extraDetailLines: extraLines,
   );
 }

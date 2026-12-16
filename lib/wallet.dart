@@ -1697,6 +1697,54 @@ class WalletController extends ChangeNotifier {
     return {'result': result};
   }
 
+  /// Submits one prepared low-level runtime bridge write (see
+  /// prepareBridgeRuntimeWrite in circle_bridge_policy.dart):
+  /// a zero-amount signed transaction to the opened circle with
+  /// the prepared op_type, encrypted_data and JSON message /
+  /// params, at the exact fee the user confirmed. Relay
+  /// claim/cancel first embed the wallet's signature over the
+  /// prepared subject (upstream ed25519_sign_detached, base64).
+  /// The caller (circle browser) must already have obtained the
+  /// per-call native confirmation for this exact prepared value
+  /// and re-checked the signing wallet; watch-only is refused
+  /// here again so no other caller can bypass it.
+  Future<RpcResponse> submitCircleRuntimeWrite(
+      BridgeRuntimeWrite write) async {
+    final wallet = currentWallet;
+    if (wallet == null || wallet.watchOnly) {
+      throw StateError('No signing wallet loaded.');
+    }
+    final messageFields = write.messageFields == null
+        ? null
+        : Map<String, dynamic>.from(write.messageFields!);
+    if (write.relaySubject != null) {
+      // The subject embeds the signing address as relay_id; if
+      // the wallet changed since preparation, signing it would
+      // attest a claim for a wallet the user never confirmed.
+      if (messageFields?['relay_id'] != wallet.address) {
+        throw StateError('wallet session changed');
+      }
+      messageFields!['signature'] =
+          await _signMessageBase64(wallet, write.relaySubject!);
+    }
+    final txNonce = await _nextNonce(wallet);
+    final payload = <String, dynamic>{
+      "from": wallet.address,
+      "to_": write.circleId,
+      "amount": "0",
+      "nonce": txNonce,
+      "ou": write.feeOu.toString(),
+      "timestamp": (DateTime.now().millisecondsSinceEpoch / 1000).toDouble(),
+      "op_type": write.opType,
+      if (write.encryptedData != null) "encrypted_data": write.encryptedData,
+      "message": write.params != null
+          ? jsonEncode(write.params)
+          : jsonEncode(messageFields),
+    };
+    final signed = await _signTxPayload(wallet, payload);
+    return rpc.sendTransaction(signed);
+  }
+
   /// Public keys for the `wallet.keys` bridge read: address,
   /// Ed25519 public key and stealth view public key. The native
   /// derive op also returns the view *private* key; it is dropped

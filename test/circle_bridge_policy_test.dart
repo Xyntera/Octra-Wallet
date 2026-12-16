@@ -38,7 +38,7 @@ void main() {
     });
 
     test('deferred write/FHE/relay methods acquire no read scope', () {
-      expect(circleBridgeDeferredMethods.length, 40);
+      expect(circleBridgeDeferredMethods.length, 17);
       for (final method in circleBridgeDeferredMethods) {
         expect(circleBridgeReadScopeOf(method), isNull, reason: method);
         expect(circleBridgeReadSpecs.containsKey(method), isFalse,
@@ -364,8 +364,8 @@ void main() {
       expect(bridgeOctText(BigInt.from(1000000)), '1');
     });
 
-    test('answered surface is 38 and disjoint from deferred', () {
-      expect(circleBridgeAnsweredMethods.length, 38);
+    test('answered surface is 61 and disjoint from deferred', () {
+      expect(circleBridgeAnsweredMethods.length, 61);
       expect(
           circleBridgeAnsweredMethods.intersection(circleBridgeDeferredMethods),
           isEmpty);
@@ -378,6 +378,377 @@ void main() {
       for (final m in circleBridgeLocalReadMethods) {
         expect(circleBridgeReadScopeOf(m), isNotNull, reason: m);
       }
+    });
+  });
+
+  group('circle bridge runtime writes', () {
+    const active = 'octB596DsJ5aBeKiQ3jmWKhq3pVqULc7jgVWfsEG76uPQLJ';
+    const signer = 'octBtEb5kVCcLwTvsd234XuBxy7MKoxzhUfWCzVr615Qrh9';
+    const other = 'oct3K5KsomirPMaPrGZC2dRv7ZvirdAm6WV7DybuH3gePYe';
+
+    int feeOf(int raw) {
+      if (raw <= 4096) return 5000;
+      if (raw <= 16384) return 10000;
+      if (raw <= 32768) return 20000;
+      if (raw <= 131072) return 40000;
+      if (raw <= 524288) return 80000;
+      if (raw < 2097152) return 160000;
+      if (raw <= 8388608) return 320000;
+      return 640000;
+    }
+
+    BridgeRuntimeWrite prep(String method, Map<String, dynamic> payload) =>
+        prepareBridgeRuntimeWrite(
+          method: method,
+          activeCircleId: active,
+          signingAddress: signer,
+          payload: payload,
+          feeOfRawBytes: feeOf,
+        );
+
+    test('all 23 runtime writes confirm per call, hold no read scope', () {
+      expect(circleBridgeRuntimeWriteMethods.length, 23);
+      for (final method in circleBridgeRuntimeWriteMethods) {
+        expect(circleBridgeConfirmationRequired(method), isTrue,
+            reason: method);
+        expect(circleBridgeReadScopeOf(method), isNull, reason: method);
+        expect(circleBridgeDeferredMethods.contains(method), isFalse,
+            reason: method);
+        expect(circleBridgeWriteCancelledError(method), '$method cancelled',
+            reason: method);
+      }
+      // compute.request stays deferred with the FHE/relay surface.
+      expect(circleBridgeDeferredMethods, contains('compute.request'));
+      expect(circleBridgeConfirmationRequired('compute.request'), isFalse);
+    });
+
+    test('target pinning: opened circle only, overrides denied', () {
+      expect(
+        () => prep('key.revoke', {'key_id': 'k1', 'circle_id': other}),
+        throwsA(predicate(
+            (e) => e.toString().contains('bridge target override denied'))),
+      );
+      expect(
+        () => prep('key.revoke', {'key_id': 'k1', 'address': other}),
+        throwsStateError,
+      );
+      // Naming the opened circle itself is upstream-legal.
+      final ok = prep('key.revoke', {'key_id': 'k1', 'circle_id': active});
+      expect(ok.circleId, active);
+      expect(ok.opType, 'circle_key_revoke');
+      expect(ok.messageFields, {'key_id': 'k1'});
+      expect(ok.feeOu, 1000);
+    });
+
+    test('sealed puts: exactly one ref, ciphertext fee tier, frozen', () {
+      final payload = <String, dynamic>{
+        'slot_ref': 's1',
+        'content_type': 'application/octet-stream',
+        'ciphertext_b64': base64Encode(List.filled(100, 7)),
+        'key_id': 'main',
+        'plaintext_hash': 'ab' * 32,
+        'encoding': 'ocrs1',
+        'activate_after_epoch': 42,
+        'unknown_field': 'dropped',
+      };
+      final write = prep('sealed_slot.put', payload);
+      expect(write.opType, 'circle_sealed_slot_put');
+      expect(write.encryptedData, payload['ciphertext_b64']);
+      expect(write.feeOu, 5000); // smallest asset tier
+      expect(write.messageFields?['activate_after_epoch'], '42');
+      expect(write.messageFields?.containsKey('unknown_field'), isFalse);
+      expect(write.ciphertextB64Chars, (payload['ciphertext_b64'] as String).length);
+      expect(write.ciphertextSha256, hasLength(64));
+      // Mutating the page payload after preparation cannot reach
+      // the prepared value.
+      payload['slot_ref'] = 'evil';
+      expect(write.messageFields?['slot_ref'], 's1');
+      expect(
+        () => prep('sealed_state.put', {
+          'slot_ref': 's1',
+          'state_ref': 'st1',
+          'content_type': 'x/y',
+          'ciphertext_b64': 'AAAA',
+          'key_id': 'k',
+          'plaintext_hash': 'h',
+        }),
+        throwsA(predicate((e) =>
+            e.toString().contains('exactly one of slot_ref or state_ref'))),
+      );
+      expect(
+        () => prep('sealed_slot.put', {'slot_ref': 's1'}),
+        throwsA(predicate((e) => e
+            .toString()
+            .contains('content_type, ciphertext_b64, key_id'))),
+      );
+    });
+
+    test('policy puts copy allowlisted fields verbatim, drop the rest', () {
+      final write = prep('transport_policy.put', {
+        'relay_mode': 'quorum',
+        'quorum_threshold': 2,
+        'relay_allowlist': [other],
+        'evil': true,
+      });
+      expect(write.opType, 'circle_transport_policy_put');
+      expect(write.messageFields, {
+        'relay_mode': 'quorum',
+        'quorum_threshold': 2,
+        'relay_allowlist': [other],
+      });
+      expect(write.feeOu, 1000);
+      final hfhe = prep('hfhe_policy.put', {'encrypt_proof': 'bound_zero_v1'});
+      expect(hfhe.opType, 'circle_hfhe_policy_put');
+      final slot = prep('slot_policy.put',
+          {'state_ref': 'st1', 'tombstone': true, 'revoked': false});
+      expect(slot.messageFields, {'state_ref': 'st1', 'tombstone': true});
+      expect(
+          () => prep('slot_policy.put', {'slot_ref': 's', 'tombstone': 'yes'}),
+          throwsStateError);
+    });
+
+    test('cell puts: proof receipt hash is canonical, mismatch refused', () {
+      final receipt = {
+        'b': 1,
+        'a': {'y': [1, 2], 'x': 'z'},
+      };
+      final write = prep('register_cell.put', {
+        'state_ref': 'st1',
+        'ciphertext_b64': 'AAAA',
+        'key_id': 'k',
+        'plaintext_hash': 'h',
+        'ciphertext_commitment': 'c',
+        'proof_receipt': receipt,
+      });
+      expect(write.opType, 'circle_register_cell_put');
+      // Sorted-key canonical dump, as nlohmann produces upstream.
+      expect(bridgeCanonicalJson(receipt), '{"a":{"x":"z","y":[1,2]},"b":1}');
+      expect(write.messageFields?['proof_receipt_hash'], hasLength(64));
+      expect(
+        () => prep('register_cell.put', {
+          'state_ref': 'st1',
+          'ciphertext_b64': 'AAAA',
+          'key_id': 'k',
+          'plaintext_hash': 'h',
+          'ciphertext_commitment': 'c',
+          'proof_receipt': receipt,
+          'proof_receipt_hash': 'deadbeef',
+        }),
+        throwsA(predicate((e) => e
+            .toString()
+            .contains('proof_receipt_hash does not match'))),
+      );
+      expect(
+        () => prep('balance_cell.put', {
+          'state_ref': 'st1',
+          'ciphertext_b64': 'AAAA',
+          'key_id': 'k',
+          'plaintext_hash': 'h',
+          'ciphertext_commitment': 'c',
+          'amount_commitment': 'a',
+          'proof_receipt_hash': 'ab' * 32,
+        }),
+        throwsA(predicate((e) => e
+            .toString()
+            .contains('proof_receipt_hash requires proof_receipt'))),
+      );
+    });
+
+    test('key lifecycle: grant/extend/policy/revoke/erase shapes', () {
+      final grant = prep('key.grant',
+          {'key_id': 'k1', 'expire_after_epoch': 100});
+      expect(grant.opType, 'circle_key_grant');
+      expect(grant.messageFields, {'key_id': 'k1', 'expire_after_epoch': 100});
+      expect(() => prep('key.extend', {'key_id': 'k1'}),
+          throwsA(predicate((e) =>
+              e.toString().contains('expire_after_epoch required'))));
+      final policy = prep('key_policy.put', {'key_id': 'k1', 'revoked': true});
+      expect(policy.messageFields,
+          {'key_id': 'k1', 'revoked': true, 'erased': false});
+      final erase = prep('key.erase', {'key_id': 'k1'});
+      expect(erase.action, contains('ERASE'));
+      expect(erase.detailLines.join('\n'), contains('WARNING'));
+    });
+
+    test('outbox/ingress: required scalars, fee defaults, budget shown', () {
+      final open = prep('outbox.open', {
+        'intent_id': 'i1',
+        'expiry_epoch': 500,
+        'relay_policy_hash': 'rh',
+        'payload_hash': 'ph',
+        'max_response_bytes': '4096',
+        'fee_budget': '20000',
+      });
+      expect(open.opType, 'circle_outbox_open');
+      expect(open.feeOu, 3000);
+      expect(open.messageFields?['expiry_epoch'], '500');
+      expect(open.detailLines.join('\n'), contains('Fee budget'));
+      expect(open.detailLines.join('\n'), contains('20000'));
+      expect(
+        () => prep('outbox.open', {'intent_id': 'i1'}),
+        throwsA(predicate(
+            (e) => e.toString().contains('fee_budget required'))),
+      );
+      final commit = prep('ingress.commit', {
+        'intent_id': 'i1',
+        'relay_id': other,
+        'ingress_nonce': 7,
+        'response_payload_hash': 'h',
+        'response_size_bytes': '128',
+        'signature': 'c2ln',
+      });
+      expect(commit.feeOu, 3000);
+      expect(commit.messageFields?['result_code'], 0);
+      expect(commit.messageFields?['ingress_nonce'], '7');
+    });
+
+    test('relay claim/cancel: subject framing and reason allowlist', () {
+      final claim = prep('relay.claim', {
+        'intent_id': 'i1',
+        'claim_epoch': 10,
+        'claim_expiry_epoch': '20',
+      });
+      expect(claim.opType, 'circle_relay_claim');
+      expect(claim.feeOu, 3000);
+      expect(claim.messageFields?['relay_id'], signer);
+      expect(claim.relaySubject,
+          'octra_circle_relay_claim|$active|i1|$signer|10|20');
+      expect(claim.detailLines.join('\n'),
+          contains('Wallet signature over: ${claim.relaySubject}'));
+      final cancel = prep('relay.cancel', {
+        'intent_id': 'i1',
+        'cancel_epoch': 11,
+        'reason': 'intent_expired',
+        'related_key_id': 'k1',
+      });
+      expect(cancel.relaySubject,
+          'octra_circle_relay_cancel|$active|i1|$signer|11|intent_expired|k1');
+      expect(
+        () => prep('relay.cancel', {
+          'intent_id': 'i1',
+          'cancel_epoch': 11,
+          'reason': 'because',
+        }),
+        throwsA(predicate(
+            (e) => e.toString().contains('invalid relay cancel reason'))),
+      );
+      // Default reason mirrors upstream.
+      expect(
+          prep('relay.cancel', {'intent_id': 'i1', 'cancel_epoch': 1})
+              .messageFields?['reason'],
+          'relay_cancelled');
+    });
+
+    test('object writes: native params order and override refusals', () {
+      final define = prep('object.policy.define', {
+        'object_ref': 'o1',
+        'transition_mode': 'quorum',
+        'required_proof_kind': 'receipt',
+        'member_quorum': 2,
+        'allow_detach': true,
+        'allow_root_state_rotation': false,
+      });
+      expect(define.opType, 'circle_call');
+      expect(define.encryptedData, 'define_object_policy_native');
+      expect(define.params,
+          ['o1', '', 0, 0, 'quorum', 'receipt', 2, true, false]);
+      expect(define.feeOu, 1000);
+      final attach = prep('object.member.attach', {
+        'object_ref': 'o1',
+        'member_ref': 'm1',
+        'state_ref': 'st1',
+        'member_kind': 'cell',
+        'state_class': 'balance',
+        'codec': 'hfhe',
+        'status': 'active',
+      });
+      expect(attach.params,
+          ['o1', 'm1', 'st1', 'cell', 'balance', 'hfhe', 'active']);
+      expect(
+        () => prep('object.bind', {
+          'object_ref': 'o1',
+          'state_ref': 'st1',
+          'transition_ref': 't1',
+          'status': 'active',
+          'method': 'evil_native',
+        }),
+        throwsA(predicate((e) =>
+            e.toString().contains('bridge method override denied'))),
+      );
+      expect(
+        () => prep('object.member.detach', {
+          'object_ref': 'o1',
+          'member_ref': 'm1',
+          'amount': '5',
+        }),
+        throwsA(predicate((e) =>
+            e.toString().contains('management call amount must be zero'))),
+      );
+      expect(
+        () => prep('object.transition.apply', {
+          'transition_ref': 't1',
+          'object_ref': 'o1',
+          'next_state_ref': 'st2',
+          'status': 'applied',
+        }),
+        throwsA(predicate(
+            (e) => e.toString().contains('intent_id required'))),
+      );
+      expect(
+        () => prep('object.policy.define', {
+          'object_ref': 'o1',
+          'transition_mode': 'quorum',
+          'required_proof_kind': 'receipt',
+          'allow_detach': true,
+          'allow_root_state_rotation': false,
+        }),
+        throwsA(predicate(
+            (e) => e.toString().contains('member_quorum'))),
+      );
+    });
+
+    test('page-chosen fee bounded, 5x warning, display limit', () {
+      final pricey = prep('key.grant', {'key_id': 'k1', 'ou': '6000'});
+      expect(pricey.feeOu, 6000);
+      expect(pricey.feeExceedsReference, isTrue);
+      expect(pricey.referenceFeeOu, 1000);
+      expect(() => prep('key.grant', {'key_id': 'k1', 'ou': '10000001'}),
+          throwsStateError);
+      expect(
+        () => prep('transport_policy.put',
+            {'relay_allowlist': List.filled(3000, other)}),
+        throwsA(predicate(
+            (e) => e.toString().contains('exceeds display limit'))),
+      );
+    });
+
+    test('confirmation text carries every signed runtime value', () {
+      final write = prep('relay.claim', {
+        'intent_id': 'i1',
+        'claim_epoch': 10,
+        'claim_expiry_epoch': 20,
+        'ou': '20000',
+      });
+      final text = circleBridgeWriteConfirmationText(
+        requestingCircleId: active,
+        action: write.action,
+        detailLines: write.detailLines,
+        fromAddress: signer,
+        networkLabel: 'Devnet',
+        feeOu: write.feeOu,
+        feeExceedsReference: write.feeExceedsReference,
+        referenceFeeOu: write.referenceFeeOu,
+      );
+      expect(text, contains('claim a relay intent'));
+      expect(text, contains('Method: relay.claim'));
+      expect(text, contains('Target circle: $active'));
+      expect(text, contains('Operation: circle_relay_claim'));
+      expect(text, contains('"intent_id":"i1"'));
+      expect(text, contains('Wallet signature over:'));
+      expect(text, contains('Transfer amount: 0 ou'));
+      expect(text, contains('Fee: 20000 ou'));
+      expect(text, contains('Total debit: 0.02 OCT'));
+      expect(text, contains('WARNING: fee exceeds 5 x'));
     });
   });
 }

@@ -20,7 +20,8 @@ import 'brand.dart';
 /// methods are answered from the node only after the user's
 /// per-circle consent grant for the read's scope (W2-5, mirroring
 /// webcli's ensureBridgeGrant); anything that would sign
-/// (program calls, asset uploads, circle deploys, wallet sends)
+/// (program calls, asset uploads, circle deploys, wallet sends,
+/// low-level runtime writes)
 /// asks the user natively first, per call, with the exact values
 /// that will be signed — never from a cached grant, and a circle
 /// page never sees a PIN or key material. The webview is locked to the
@@ -415,9 +416,50 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
       case 'wallet.send':
         return _bridgeWalletSend(cid, payload);
       default:
+        if (circleBridgeRuntimeWriteMethods.contains(method)) {
+          return _bridgeRuntimeWrite(cid, method, payload);
+        }
         throw StateError('This circle asked for "$method", which this '
             'build does not support yet.');
     }
+  }
+
+  /// One low-level runtime write (*.put, object.* writes,
+  /// key.grant/extend/revoke/erase, outbox.open, ingress.commit,
+  /// relay.claim/cancel): validated and frozen by
+  /// prepareBridgeRuntimeWrite before the prompt, confirmed with
+  /// the full signed message/params, then submitted as prepared.
+  Future<Map<String, dynamic>> _bridgeRuntimeWrite(
+      String cid, String method, Map<String, dynamic> payload) async {
+    final from = _requireSigningWalletAddress();
+    final write = prepareBridgeRuntimeWrite(
+      method: method,
+      activeCircleId: cid,
+      signingAddress: from,
+      payload: payload,
+      feeOfRawBytes: WalletController.circleAssetFeeOu,
+    );
+    final approved = await _confirmBridgeWrite(
+      'Circle runtime write',
+      circleBridgeWriteConfirmationText(
+        requestingCircleId: cid,
+        action: write.action,
+        detailLines: write.detailLines,
+        fromAddress: from,
+        networkLabel: _ctrl.activeNetworkLabelSync,
+        feeOu: write.feeOu,
+        feeExceedsReference: write.feeExceedsReference,
+        referenceFeeOu: write.referenceFeeOu,
+      ),
+    );
+    if (!approved) {
+      throw StateError(circleBridgeWriteCancelledError(method));
+    }
+    _assertSigningWalletUnchanged(from);
+    final res = await _ctrl.submitCircleRuntimeWrite(write);
+    final err = _ctrl.rpc.rpcError(res);
+    if (err != null) throw StateError(err);
+    return {'tx_hash': _ctrl.txHashOf(res) ?? ''};
   }
 
   Future<Map<String, dynamic>> _bridgeAssetPlain(

@@ -153,7 +153,7 @@ const _pages = <_Page>[
     ('h', 'Inside a circle'),
     (
       'p',
-      'Circle apps talk to the wallet through a bridge — 38 methods answered today, in the built-in browser on desktop and in the mobile wallet. The page is pinned to the circle it was opened from; it cannot ask about another circle or account.'
+      'Circle apps talk to the wallet through a bridge — 61 methods answered today, in the built-in browser on desktop and in the mobile wallet. The page is pinned to the circle it was opened from; it cannot ask about another circle or account.'
     ),
     (
       'li',
@@ -161,7 +161,7 @@ const _pages = <_Page>[
     ),
     (
       'li',
-      'Writes are never covered by a grant. Uploading an asset, creating a circle, sending OCT and calling a program each pop a native confirmation showing the exact values that will be signed — recipient, amount, fee, total debit, target path and size. Deny once and that call is dead; the page cannot retry it into a yes.'
+      'Writes are never covered by a grant. Uploading an asset, creating a circle, sending OCT, calling a program and the low-level runtime writes (sealed slots and cells, policies, key grant/extend/revoke/erase, outbox and ingress, relay claim/cancel, object writes) each pop a native confirmation showing the exact values that will be signed — recipient, amount, fee, total debit, target path and size, or the full signed runtime message. Deny once and that call is dead; the page cannot retry it into a yes.'
     ),
     (
       'li',
@@ -169,7 +169,7 @@ const _pages = <_Page>[
     ),
     (
       'p',
-      'Some upstream methods are deliberately not answered yet — low-level runtime writes, the FHE surface and the relay membrane — because each needs its own confirmation design rather than a cached approval. A page asking for one gets a plain "not supported yet" error.'
+      'Some upstream methods are deliberately not answered yet — the signed compute quote, the FHE surface and the relay membrane — because each needs its own verified design rather than a cached approval. A page asking for one gets a plain "not supported yet" error.'
     ),
   ]),
   _Page('Privacy & PVAC', [

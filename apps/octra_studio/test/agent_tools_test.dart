@@ -150,7 +150,7 @@ void main() {
 
   test('bridge_status reports the real bridge surface', () async {
     final out = jsonDecode(await engine.invoke('bridge_status', {})) as Map;
-    expect(out['answered_count'], 38);
+    expect(out['answered_count'], 61);
     expect(out['grant_free_reads'], contains('circle.context'));
     final consent = out['consent_reads'] as Map;
     expect(consent['wallet.keys'], 'wallet.keys');
@@ -158,7 +158,7 @@ void main() {
     expect(out['confirmed_writes'],
         containsAll(['program.call', 'circle.deploy', 'wallet.send']));
     expect(out['deferred'], contains('fhe.decrypt'));
-    expect(out['deferred_count'], 40);
+    expect(out['deferred_count'], 17);
     expect(out['grant_model'], contains('5 minutes'));
   });
 

@@ -1435,3 +1435,76 @@ key_switch landing (PVAC lane liveness-dead since Dec 10, no
 submission attempted), legacy-account guided stop against a real
 legacy account (decision logic unit-tested only), on-device
 profile display after the mainnet flip.
+
+## 39. Circle bridge runtime writes: *.put / object.* / key.* / outbox / ingress / relay (2026-12-16)
+
+Wave 5 of the bridge expansion (§30/§36 deferred set). The 23
+low-level runtime writes are answered — sealed_slot.put,
+sealed_state.put, slot_policy.put, state_policy.put,
+state_descriptor.put, balance_cell.put, register_cell.put,
+transport_policy.put, hfhe_policy.put, key_policy.put,
+key.grant, key.extend, key.revoke, key.erase, outbox.open,
+ingress.commit, relay.claim, relay.cancel and the five
+object.* writes (policy.define, bind, member.attach,
+member.detach, transition.apply) — for 61 answered bridge
+methods (59 upstream + 2 local), 17 deferred. Semantics mirror
+webcli a9a6ce6 exactly where they are safe to mirror: field
+allowlists (unknown fields dropped, never signed),
+required-field error shapes, op_types, object native method
+names and params order (callTerms field typing, method/amount
+override refusals), relay subject framing
+(octra_circle_relay_claim/cancel|...), cell proof payload
+incl. proof_receipt_hash over the sorted-key canonical dump,
+and postWrite default fees (1000 policy/key/object, 3000
+outbox/ingress/relay, asset table by ciphertext size) —
+cross-checked read-only against devnet octra_recommendedFee
+minimums 2026-12-16 (1000/3000/5000-smallest-tier, matching).
+Confirmation model unchanged and absolute (§36): no read
+scope, no cached grant; payload validated and frozen into a
+BridgeRuntimeWrite in lib/utils/circle_bridge_policy.dart
+BEFORE the prompt (page pinned to its opened circle — no
+session-created exception for runtime writes); the native
+dialog shows requesting circle, signing wallet, network,
+method, target, op_type/native method, the full signed
+message/params JSON (refused pre-prompt past a 64 KiB display
+bound, never truncated), ciphertext length + SHA-256, relay
+signature subject, key erase/revoke and outbox fee-budget
+warnings, exact fee/total debit and the >5x-reference fee
+warning; execution (WalletController.submitCircleRuntimeWrite)
+signs the prepared value at the confirmed fee, relay subject
+signed at execution with the re-checked wallet. Watch-only
+refused before any prompt; denial throws upstream's
+'<method> cancelled'; prompts serialize behind the bounded
+gate (4 pending, then 'wallet approval queue full'). Result
+shape mirrors upstream: {tx_hash} only.
+Still deferred (17, documented in the policy table):
+compute.request — answering safely needs the whole upstream
+flow ported (signed intent digest framing, node-status /
+validator-proof binding, up to six minutes of signed status
+polling, receipt verification of the finished result against
+the validator set proof; webcli
+lib/resource_compute_intent.hpp ~1000 lines); returning an
+unverified result would be weaker than upstream and the
+submit/poll shapes cannot be validated read-only (no executor
+to test against, submit is state-changing) — deferred until
+that port can be verified, never grant-cached. The FHE
+surface (fhe.decrypt is plaintext disclosure — upstream
+itself throws; the rest need CPU/confirmation design), the
+relay membrane (no local service) and program.abi (upstream
+disables) stay deferred untouched.
+Verified locally: wallet analyze clean, Studio analyze clean,
+wallet tests 105/105 (circle_bridge_policy_test.dart 29/29: 23 writes
+confirm per call + hold no read scope, answered 61 disjoint
+from deferred 17, target pinning, exactly-one-ref, allowlist
+copy/drop, canonical proof-receipt hash + mismatch refusal,
+key lifecycle shapes, outbox budget/ingress shapes, relay
+subject framing + reason allowlist, object params order +
+override refusals, fee bounds/5x warning/display limit,
+confirmation text carries every signed value), Studio tests 54/54
+(agent bridge_status derives from the policy table; counts
+pinned 61/17; Docs Circles page updated to 61 methods).
+NOT verified: live node acceptance of the 23 writes (no
+circle exercising them yet; no devnet write submitted, no
+mainnet state-changing call made), on-device confirmation
+dialogs, proof_receipt canonical-hash acceptance by the node
+for receipts containing non-integer numbers.

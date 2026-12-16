@@ -72,13 +72,14 @@ class _IdeShellState extends State<IdeShell> {
     });
   }
 
-  GlobalKey<CodeEditorState> _editorKeyFor(String path) =>
-      _editorKeys.putIfAbsent(path, () => GlobalKey<CodeEditorState>());
+  GlobalKey<CodeEditorState> _editorKeyFor(String path, int group) =>
+      _editorKeys.putIfAbsent(
+          '$group:$path', () => GlobalKey<CodeEditorState>());
 
   CodeEditorState? get _activeEditor {
-    final tab = ide.activeTab;
+    final tab = ide.focusedTab;
     if (tab.special) return null;
-    return _editorKeys[tab.id]?.currentState;
+    return _editorKeys['${ide.focusedGroup}:${tab.id}']?.currentState;
   }
 
   Future<void> _goToLineFlow() async {
@@ -231,6 +232,13 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('Panel: Output', () => ide.showPanel(PanelTab.output)),
       PaletteItem('Panel: Console', () => ide.showPanel(PanelTab.console)),
       PaletteItem('Panel: Transactions', () => ide.showPanel(PanelTab.transactions)),
+      PaletteItem('View: Split Editor', () => ide.openInSplit(ide.focusedTab),
+          subtitle: 'Ctrl+\\'),
+      PaletteItem('View: Close Split', ide.closeSplit),
+      PaletteItem('View: Focus Primary Group', () => ide.focusGroup(0),
+          subtitle: 'Ctrl+1'),
+      PaletteItem('View: Focus Split Group', () => ide.focusGroup(1),
+          subtitle: 'Ctrl+2'),
     ];
   }
 
@@ -301,6 +309,18 @@ class _IdeShellState extends State<IdeShell> {
       _activeEditor?.resetZoom();
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.backslash) {
+      ide.openInSplit(ide.focusedTab);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.digit1) {
+      ide.focusGroup(0);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.digit2) {
+      ide.focusGroup(1);
+      return KeyEventResult.handled;
+    }
     return KeyEventResult.ignored;
   }
 
@@ -332,9 +352,8 @@ class _IdeShellState extends State<IdeShell> {
                         Expanded(
                           child: Column(
                             children: [
-                              _tabBar(),
                               _breadcrumbs(),
-                              Expanded(child: _editorArea(ctrl)),
+                              Expanded(child: _editorGroups(ctrl)),
                               if (ide.panelVisible) _panel(ctrl),
                             ],
                           ),
@@ -413,6 +432,8 @@ class _IdeShellState extends State<IdeShell> {
             'Toggle Sidebar  (Ctrl+B)': () => setState(() => ide.sidebarVisible = !ide.sidebarVisible),
             'Toggle Panel  (Ctrl+J)': () => setState(() => ide.panelVisible = !ide.panelVisible),
             'Toggle Inspector': () => setState(() => _inspectorVisible = !_inspectorVisible),
+            'Split Editor  (Ctrl+\\)': () => ide.openInSplit(ide.focusedTab),
+            'Close Split': ide.closeSplit,
             'Welcome': () => ide.openTab(const IdeTab.special('welcome')),
           }),
           menu('Run', {
@@ -643,7 +664,7 @@ class _IdeShellState extends State<IdeShell> {
   }
 
   Widget _fileRow(String path) {
-    final active = ide.activeTab == IdeTab.file(path);
+    final active = ide.focusedTab == IdeTab.file(path);
     final dirty = ide.isDirty(path);
     return GestureDetector(
       onTap: () => ide.openFile(path),
@@ -676,6 +697,16 @@ class _IdeShellState extends State<IdeShell> {
                 margin: const EdgeInsets.only(left: 6),
                 decoration: const BoxDecoration(color: Ide.amber, shape: BoxShape.circle),
               ),
+            Tooltip(
+              message: 'Open in split editor',
+              child: GestureDetector(
+                onTap: () => ide.openFileInSplit(path),
+                child: const Padding(
+                  padding: EdgeInsets.only(left: 6),
+                  child: Icon(Icons.vertical_split, size: 14, color: Ide.faint),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -832,7 +863,47 @@ class _IdeShellState extends State<IdeShell> {
 
   // ── editor area ──────────────────────────────────────────────────
 
-  Widget _tabBar() {
+  /// The editor area: one group, or two side by side with a
+  /// draggable divider when the split is open.
+  Widget _editorGroups(WalletController ctrl) {
+    if (!ide.splitVisible) return _editorGroup(ctrl, 0);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final total = constraints.maxWidth;
+        final primaryWidth = (total - 5) * ide.splitRatio;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(width: primaryWidth, child: _editorGroup(ctrl, 0)),
+            MouseRegion(
+              cursor: SystemMouseCursors.resizeColumn,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onHorizontalDragUpdate: (d) => ide.setSplitRatio(
+                    ide.splitRatio + d.delta.dx / (total - 5)),
+                child: Container(width: 5, color: Ide.lineSoft),
+              ),
+            ),
+            Expanded(child: _editorGroup(ctrl, 1)),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _editorGroup(WalletController ctrl, int group) {
+    return Listener(
+      onPointerDown: (_) => ide.focusGroup(group),
+      child: Column(
+        children: [
+          _tabBar(group),
+          Expanded(child: _editorArea(ctrl, group)),
+        ],
+      ),
+    );
+  }
+
+  Widget _tabBar(int group) {
     return Container(
       height: 38,
       color: Ide.tabInactive,
@@ -841,30 +912,49 @@ class _IdeShellState extends State<IdeShell> {
           Expanded(
             child: ListView(
               scrollDirection: Axis.horizontal,
-              children: [for (final t in ide.tabs) _tabChip(t)],
+              children: [
+                for (final t in ide.tabsFor(group)) _tabChip(t, group)
+              ],
             ),
           ),
-          IconButton(
-            tooltip: 'New file',
-            icon: const Icon(Icons.add, size: 16, color: Ide.muted),
-            onPressed: ide.addFile,
-          ),
+          if (group == 0) ...[
+            IconButton(
+              tooltip: 'Split editor (Ctrl+\\)',
+              icon: const Icon(Icons.vertical_split, size: 16, color: Ide.muted),
+              onPressed: () => ide.openInSplit(ide.activeTabFor(0)),
+            ),
+            IconButton(
+              tooltip: 'New file',
+              icon: const Icon(Icons.add, size: 16, color: Ide.muted),
+              onPressed: ide.addFile,
+            ),
+          ] else
+            IconButton(
+              tooltip: 'Close split editor',
+              icon: const Icon(Icons.close, size: 16, color: Ide.muted),
+              onPressed: ide.closeSplit,
+            ),
         ],
       ),
     );
   }
 
-  Widget _tabChip(IdeTab tab) {
-    final active = ide.activeTab == tab;
+  Widget _tabChip(IdeTab tab, int group) {
+    final active = ide.activeTabFor(group) == tab;
+    final focused = ide.focusedGroup == group;
     final dirty = !tab.special && ide.isDirty(tab.id);
     return GestureDetector(
-      onTap: () => ide.openTab(tab),
+      onTap: () => ide.openTab(tab, group: group),
       child: Container(
         padding: const EdgeInsets.only(left: 13, right: 6),
         decoration: BoxDecoration(
           color: active ? Ide.tabActive : Ide.tabInactive,
           border: Border(
-            top: BorderSide(color: active ? Ide.accent : Colors.transparent, width: 1.5),
+            top: BorderSide(
+                color: active
+                    ? (focused ? Ide.accent : Ide.faint)
+                    : Colors.transparent,
+                width: 1.5),
             right: const BorderSide(color: Ide.lineSoft),
           ),
         ),
@@ -887,7 +977,7 @@ class _IdeShellState extends State<IdeShell> {
               )
             else
               GestureDetector(
-                onTap: () => ide.closeTab(tab),
+                onTap: () => ide.closeTab(tab, group: group),
                 child: const Icon(Icons.close, size: 14, color: Ide.faint),
               ),
             const SizedBox(width: 4),
@@ -898,7 +988,7 @@ class _IdeShellState extends State<IdeShell> {
   }
 
   Widget _breadcrumbs() {
-    final tab = ide.activeTab;
+    final tab = ide.focusedTab;
     return Container(
       height: 26,
       color: Ide.bg,
@@ -938,8 +1028,8 @@ class _IdeShellState extends State<IdeShell> {
     );
   }
 
-  Widget _editorArea(WalletController ctrl) {
-    final tab = ide.activeTab;
+  Widget _editorArea(WalletController ctrl, int group) {
+    final tab = ide.activeTabFor(group);
     if (tab.special) {
       return switch (tab.id) {
         'circle-studio' => const CircleStudioTab(),
@@ -961,7 +1051,7 @@ class _IdeShellState extends State<IdeShell> {
       };
     }
     return CodeEditor(
-      key: _editorKeyFor(tab.id),
+      key: _editorKeyFor(tab.id, group),
       controller: ide.editorFor(tab.id),
       onCursor: ide.setCursor,
       diagnosticLines: ide.diagnosticLinesFor(tab.id),
@@ -1231,8 +1321,9 @@ class _IdeShellState extends State<IdeShell> {
     return GestureDetector(
       onTap: () {
         ide.openFile(d.file!);
+        final group = ide.focusedGroup;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          _editorKeys[d.file!]?.currentState?.goToLine(d.line!);
+          _editorKeys['$group:${d.file!}']?.currentState?.goToLine(d.line!);
         });
       },
       child: row,
@@ -1431,7 +1522,7 @@ class _IdeShellState extends State<IdeShell> {
               onTap: () => ide.showPanel(PanelTab.problems),
             ),
           item(Text('Ln ${ide.cursorLine}, Col ${ide.cursorCol}', style: st)),
-          item(Text(ide.activeTab.special ? 'Studio' : 'AML', style: st)),
+          item(Text(ide.focusedTab.special ? 'Studio' : 'AML', style: st)),
           item(const Icon(Icons.notifications_outlined, size: 14, color: Colors.white)),
         ],
       ),

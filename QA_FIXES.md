@@ -1174,3 +1174,28 @@ classification, debounce-on-edit, clean-clears, offline-keeps-
 stale, stale-generation discard). NOT verified: the deployed
 node's exact error-text shapes (parser is defensive across
 forms) and on-device gutter rendering.
+
+## 33. OctraStudio split editors (2026-12-16)
+
+Side-by-side editor groups: a second tab group beside the
+primary with its own tab bar, draggable divider (ratio clamped
+0.2–0.8), and focus switching by click, Ctrl+1/Ctrl+2;
+Ctrl+\, the tab-bar split button, the Explorer row split icon,
+the View menu and the command palette open the current tab or
+file in the split. Opens route to the focused group while the
+split is visible; the focused group's active tab carries the
+accent marker, the other group's is muted. The same file can
+live in both groups — both views share one AmlController, so
+edits stay in sync. Closing the last split tab collapses the
+split; Close Split merges its tabs back into the primary group
+deduplicated, keeping the focused tab active. Deleting a file
+removes it from both groups. Layout (split tabs, active tab,
+focused group, ratio) persists in the project JSON and restores
+on open, dropping file tabs that no longer exist and unknown
+special-tab ids; garbage state collapses to the primary group.
+Verified locally: Studio analyze clean, Studio tests 31/31
+(new split_editors_test.dart 11/11: create/focus, open routing,
+shared editor, collapse on last close, merge dedupe, ratio
+clamp, delete from both, JSON round-trip, restore filtering).
+NOT verified: on-device rendering/drag feel (rides
+Abdurahman's Studio install).

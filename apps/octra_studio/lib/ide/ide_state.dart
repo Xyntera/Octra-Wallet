@@ -23,6 +23,18 @@ class IdeTab {
   const IdeTab.file(this.id) : special = false;
   const IdeTab.special(this.id) : special = true;
 
+  static const knownSpecialIds = {
+    'welcome',
+    'circle-studio',
+    'circle-manager',
+    'dev-tools',
+    'chain-tools',
+    'privacy',
+    'docs',
+    'ai',
+    'wallet',
+  };
+
   String get label => special
       ? const {
           'welcome': 'Welcome',
@@ -64,6 +76,126 @@ class IdeController extends ChangeNotifier {
 
   final List<IdeTab> tabs = [const IdeTab.special('welcome')];
   IdeTab activeTab = const IdeTab.special('welcome');
+
+  // ── split editors ────────────────────────────────────────────
+  // A second editor group beside the primary one. The same tab
+  // may live in both groups (two views of one file share one
+  // AmlController, so edits stay in sync). Opens route to the
+  // focused group while the split is visible.
+  final List<IdeTab> splitTabs = [];
+  IdeTab? splitActiveTab;
+  int focusedGroup = 0; // 0 primary, 1 split
+  double splitRatio = 0.5; // primary group's share of the width
+
+  bool get splitVisible => splitTabs.isNotEmpty;
+
+  IdeTab get focusedTab =>
+      (focusedGroup == 1 && splitActiveTab != null)
+          ? splitActiveTab!
+          : activeTab;
+
+  List<IdeTab> tabsFor(int group) => group == 1 ? splitTabs : tabs;
+
+  IdeTab activeTabFor(int group) =>
+      group == 1 ? (splitActiveTab ?? activeTab) : activeTab;
+
+  void focusGroup(int group) {
+    if (group == 1 && !splitVisible) return;
+    if (focusedGroup == group) return;
+    focusedGroup = group;
+    notifyListeners();
+  }
+
+  /// Open [tab] in the split group, creating the split if needed.
+  void openInSplit(IdeTab tab) {
+    if (!splitTabs.contains(tab)) splitTabs.add(tab);
+    splitActiveTab = tab;
+    focusedGroup = 1;
+    if (!tab.special) editorFor(tab.id);
+    notifyListeners();
+  }
+
+  void openFileInSplit(String path) => openInSplit(IdeTab.file(path));
+
+  /// Collapse the split: its tabs merge back into the primary
+  /// group (deduplicated) and focus returns there.
+  void closeSplit() {
+    if (!splitVisible) return;
+    for (final t in splitTabs) {
+      if (!tabs.contains(t)) tabs.add(t);
+    }
+    if (focusedGroup == 1 && splitActiveTab != null) {
+      activeTab = splitActiveTab!;
+    }
+    splitTabs.clear();
+    splitActiveTab = null;
+    focusedGroup = 0;
+    notifyListeners();
+  }
+
+  void setSplitRatio(double ratio) {
+    final clamped = ratio.clamp(0.2, 0.8);
+    if (clamped == splitRatio) return;
+    splitRatio = clamped;
+    notifyListeners();
+  }
+
+  /// Split layout as JSON for the project file.
+  Map<String, dynamic> splitStateJson() => {
+        'tabs': [
+          for (final t in splitTabs) {'id': t.id, 'special': t.special},
+        ],
+        'active': splitActiveTab == null
+            ? null
+            : {'id': splitActiveTab!.id, 'special': splitActiveTab!.special},
+        'focusedGroup': focusedGroup,
+        'ratio': splitRatio,
+      };
+
+  /// Restore a split layout saved by [splitStateJson]. File tabs
+  /// that no longer exist in the project are dropped; a split
+  /// left empty collapses to the primary group.
+  void restoreSplitState(dynamic json) {
+    splitTabs.clear();
+    splitActiveTab = null;
+    focusedGroup = 0;
+    if (json is! Map) {
+      notifyListeners();
+      return;
+    }
+    IdeTab? decode(dynamic v) {
+      if (v is! Map) return null;
+      final id = v['id']?.toString() ?? '';
+      if (id.isEmpty) return null;
+      if (v['special'] == true) {
+        return IdeTab.knownSpecialIds.contains(id)
+            ? IdeTab.special(id)
+            : null;
+      }
+      return savedFiles.containsKey(id) ? IdeTab.file(id) : null;
+    }
+
+    final rawTabs = json['tabs'];
+    if (rawTabs is List) {
+      for (final raw in rawTabs) {
+        final t = decode(raw);
+        if (t != null && !splitTabs.contains(t)) splitTabs.add(t);
+      }
+    }
+    final active = decode(json['active']);
+    splitActiveTab =
+        (active != null && splitTabs.contains(active))
+            ? active
+            : (splitTabs.isEmpty ? null : splitTabs.first);
+    final ratio = json['ratio'];
+    if (ratio is num) splitRatio = ratio.toDouble().clamp(0.2, 0.8);
+    focusedGroup =
+        (splitVisible && json['focusedGroup'] == 1) ? 1 : 0;
+    for (final t in splitTabs) {
+      if (!t.special) editorFor(t.id);
+    }
+    notifyListeners();
+  }
 
   SideView sideView = SideView.explorer;
   bool sidebarVisible = true;
@@ -348,16 +480,45 @@ class IdeController extends ChangeNotifier {
 
   bool get anyDirty => savedFiles.keys.any(isDirty);
 
-  void openTab(IdeTab tab) {
-    if (!tabs.contains(tab)) tabs.add(tab);
-    activeTab = tab;
+  /// Open [tab] in [group] (default: the focused group while a
+  /// split is visible, else the primary group).
+  void openTab(IdeTab tab, {int? group}) {
+    final g = group ?? (splitVisible ? focusedGroup : 0);
+    if (g == 1 && splitVisible) {
+      if (!splitTabs.contains(tab)) splitTabs.add(tab);
+      splitActiveTab = tab;
+      focusedGroup = 1;
+    } else {
+      if (!tabs.contains(tab)) tabs.add(tab);
+      activeTab = tab;
+      focusedGroup = 0;
+    }
     if (!tab.special) editorFor(tab.id);
     notifyListeners();
   }
 
-  void openFile(String path) => openTab(IdeTab.file(path));
+  void openFile(String path, {int? group}) =>
+      openTab(IdeTab.file(path), group: group);
 
-  void closeTab(IdeTab tab) {
+  void closeTab(IdeTab tab, {int? group}) {
+    // Default to the focused group when it holds the tab.
+    final g = group ??
+        ((focusedGroup == 1 && splitTabs.contains(tab)) ? 1 : 0);
+    if (g == 1) {
+      final i = splitTabs.indexOf(tab);
+      if (i < 0) return;
+      splitTabs.removeAt(i);
+      if (splitTabs.isEmpty) {
+        // Last split tab closed: the split collapses cleanly.
+        splitActiveTab = null;
+        focusedGroup = 0;
+      } else if (splitActiveTab == tab) {
+        splitActiveTab =
+            splitTabs[(i - 1).clamp(0, splitTabs.length - 1)];
+      }
+      notifyListeners();
+      return;
+    }
     final i = tabs.indexOf(tab);
     if (i < 0) return;
     tabs.removeAt(i);
@@ -385,9 +546,19 @@ class IdeController extends ChangeNotifier {
     savedFiles.remove(path);
     _editors.remove(path)?.dispose();
     tabs.removeWhere((t) => !t.special && t.id == path);
+    splitTabs.removeWhere((t) => !t.special && t.id == path);
+    if (splitTabs.isEmpty) {
+      splitActiveTab = null;
+      focusedGroup = 0;
+    } else if (splitActiveTab != null &&
+        !splitActiveTab!.special &&
+        splitActiveTab!.id == path) {
+      splitActiveTab = splitTabs.last;
+    }
     if (!activeTab.special && activeTab.id == path) {
       activeTab =
           tabs.isNotEmpty ? tabs.last : const IdeTab.special('welcome');
+      if (tabs.isEmpty) tabs.add(activeTab);
     }
     log('AI', 'File deleted: $path');
     notifyListeners();
@@ -455,6 +626,9 @@ class IdeController extends ChangeNotifier {
     diagnosticsStale = false;
     _diagnosticsTimer?.cancel();
     _diagnosticsGeneration++;
+    splitTabs.clear();
+    splitActiveTab = null;
+    focusedGroup = 0;
     tabs
       ..clear()
       ..add(const IdeTab.special('welcome'));
@@ -499,6 +673,7 @@ class IdeController extends ChangeNotifier {
       'name': projectName,
       'main': mainPath,
       'files': savedFiles,
+      'split': splitStateJson(),
     }));
     notifyListeners();
     log('Studio', 'Project saved to ${file.path}');
@@ -527,6 +702,7 @@ class IdeController extends ChangeNotifier {
       (decoded['main'] ?? 'main.aml').toString(),
       files,
     );
+    restoreSplitState(decoded['split']);
     log('Studio', 'Project "$projectName" opened.');
   }
 

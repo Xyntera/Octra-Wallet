@@ -1508,3 +1508,23 @@ circle exercising them yet; no devnet write submitted, no
 mainnet state-changing call made), on-device confirmation
 dialogs, proof_receipt canonical-hash acceptance by the node
 for receipts containing non-integer numbers.
+
+## 40. v1.5.0-beta.6 release cut (2026-12-16)
+
+Wallet 1.5.0-beta.6+19, OctraStudio 1.1.0-beta.5+6. Ships
+sections 30-39: the Circle bridge expansion 12 -> 61 answered
+methods (23 reads, 3 signed writes, 23 runtime writes, all
+writes under per-call native confirmation with no grant
+caching; 17 deferred documented), Studio saved tx queue, live
+compile diagnostics, split editors, settings/keybindings/
+themes, read-only FHE playground, agent tools 31 -> 40 with
+9-page in-app docs, and PVAC profile routing by node
+capability (mainnet v3.0.0 registers via canonical key_switch;
+legacy accounts get the guided stop). Wallet tests 105/105,
+Studio tests 54/54 at head (899bdfaa). Release notes in
+docs/release-notes-v1.5.0-beta.6.md. Supersedes the beta.5
+install/test. Honest limits carried into the notes: live
+mainnet key_switch untested (first real registration is the
+proof), devnet PVAC lane dead, bridge runtime writes not
+live-verified against a node, on-device dialogs/rendering
+ride Abdurahman's install.

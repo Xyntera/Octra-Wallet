@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:ouqro_wallet/wallet.dart';
 
 import 'code_editor.dart';
+import 'diagnostics.dart';
 import 'tx_queue.dart';
 
 enum SideView { explorer, search, circles, contracts, accounts }
@@ -82,11 +84,114 @@ class IdeController extends ChangeNotifier {
   };
   String outputChannel = 'Studio';
 
+  // ── live compile diagnostics ─────────────────────────────────
+  // Debounced node compile as the user types. Results are
+  // generation-guarded: a slow compile of an older snapshot can
+  // never overwrite diagnostics for newer text. Transport
+  // failures degrade to diagnosticsOffline (last diagnostics
+  // kept, marked stale) instead of fake problems.
+  final Future<Map<String, dynamic>> Function(
+      Map<String, String> files, String mainPath)? _diagnosticsCompiler;
+  final Duration _diagnosticsDebounce;
+  WalletController? _wallet;
+  Timer? _diagnosticsTimer;
+  int _diagnosticsGeneration = 0;
+  List<AmlDiagnostic> diagnostics = [];
+  bool diagnosticsRunning = false;
+  bool diagnosticsOffline = false;
+  bool diagnosticsStale = false;
+
+  int get problemCount => problems.length + diagnostics.length;
+
+  Set<int> diagnosticLinesFor(String path) => {
+        for (final d in diagnostics)
+          if (d.file == path && d.line != null) d.line!,
+      };
+
+  /// The shell hands over the wallet controller so editor edits
+  /// can schedule live compiles. Re-attaching the same controller
+  /// is a no-op; a new one reschedules.
+  void attachWallet(WalletController ctrl) {
+    if (identical(_wallet, ctrl)) return;
+    _wallet = ctrl;
+    scheduleDiagnostics();
+  }
+
+  void _onEditorChanged(String path) {
+    notifyListeners();
+    if (path.endsWith('.aml')) scheduleDiagnostics();
+  }
+
+  void scheduleDiagnostics() {
+    if (_wallet == null && _diagnosticsCompiler == null) return;
+    diagnosticsStale = diagnostics.isNotEmpty;
+    _diagnosticsTimer?.cancel();
+    _diagnosticsTimer = Timer(_diagnosticsDebounce, runDiagnostics);
+  }
+
+  Future<void> runDiagnostics() async {
+    final generation = ++_diagnosticsGeneration;
+    final files = compilableFiles();
+    if (files.isEmpty) {
+      diagnostics = [];
+      diagnosticsStale = false;
+      notifyListeners();
+      return;
+    }
+    diagnosticsRunning = true;
+    notifyListeners();
+    try {
+      final compiler = _diagnosticsCompiler;
+      if (compiler != null) {
+        await compiler(files, mainPath);
+      } else if (files.length == 1) {
+        await _wallet!.compileAml(files.values.first);
+      } else {
+        await _wallet!.compileAmlMulti(files, mainPath);
+      }
+      if (generation != _diagnosticsGeneration) return;
+      diagnostics = [];
+      diagnosticsOffline = false;
+      diagnosticsStale = false;
+    } catch (e) {
+      if (generation != _diagnosticsGeneration) return;
+      final text = e.toString();
+      if (isNodeUnreachableError(text)) {
+        if (!diagnosticsOffline) {
+          log('Compile',
+              'Live diagnostics paused — node unreachable. Editing is unaffected; diagnostics resume on the next change.');
+        }
+        diagnosticsOffline = true;
+        diagnosticsStale = true;
+      } else {
+        diagnosticsOffline = false;
+        diagnosticsStale = false;
+        diagnostics = parseCompileDiagnostics(
+          text,
+          mainPath: mainPath,
+          knownFiles: files.keys.toSet(),
+        );
+      }
+    } finally {
+      if (generation == _diagnosticsGeneration) {
+        diagnosticsRunning = false;
+        notifyListeners();
+      }
+    }
+  }
+
   int cursorLine = 1;
   int cursorCol = 1;
 
-  IdeController({TxQueueStore? txQueueStore})
-      : _txQueueStore = txQueueStore ?? TxQueueStore() {
+  IdeController({
+    TxQueueStore? txQueueStore,
+    Future<Map<String, dynamic>> Function(
+            Map<String, String> files, String mainPath)?
+        diagnosticsCompiler,
+    Duration diagnosticsDebounce = const Duration(milliseconds: 900),
+  })  : _txQueueStore = txQueueStore ?? TxQueueStore(),
+        _diagnosticsCompiler = diagnosticsCompiler,
+        _diagnosticsDebounce = diagnosticsDebounce {
     log('Studio', 'OctraStudio workbench ready.');
     log('Studio', 'Pick a template in the Explorer or open a project.');
     loadTxQueue();
@@ -233,7 +338,7 @@ class IdeController extends ChangeNotifier {
   AmlController editorFor(String path) {
     return _editors.putIfAbsent(path, () {
       final c = AmlController(text: savedFiles[path] ?? '');
-      c.addListener(notifyListeners);
+      c.addListener(() => _onEditorChanged(path));
       return c;
     });
   }
@@ -337,7 +442,6 @@ class IdeController extends ChangeNotifier {
 
   void _resetProject(String name, String main, Map<String, String> files) {
     for (final c in _editors.values) {
-      c.removeListener(notifyListeners);
       c.dispose();
     }
     _editors.clear();
@@ -347,6 +451,10 @@ class IdeController extends ChangeNotifier {
     compileResult = null;
     deployedAddress = null;
     problems.clear();
+    diagnostics = [];
+    diagnosticsStale = false;
+    _diagnosticsTimer?.cancel();
+    _diagnosticsGeneration++;
     tabs
       ..clear()
       ..add(const IdeTab.special('welcome'));
@@ -430,6 +538,8 @@ class IdeController extends ChangeNotifier {
 
   Future<void> compile(WalletController ctrl) async {
     if (compiling) return;
+    _diagnosticsTimer?.cancel();
+    _diagnosticsGeneration++;
     compiling = true;
     problems.clear();
     notifyListeners();
@@ -440,6 +550,9 @@ class IdeController extends ChangeNotifier {
           ? await ctrl.compileAml(files.values.first)
           : await ctrl.compileAmlMulti(files, mainPath);
       compileResult = result;
+      diagnostics = [];
+      diagnosticsOffline = false;
+      diagnosticsStale = false;
       log('Compile',
           'OK · ${result['size'] ?? '?'} bytes · ${result['instructions'] ?? '?'} instructions'
           '${result['deploy_payload'] != null ? ' · deploy payload ready' : ''}');
@@ -447,6 +560,14 @@ class IdeController extends ChangeNotifier {
       outputChannel = 'Compile';
     } catch (e) {
       problems.add(e.toString());
+      if (!isNodeUnreachableError(e.toString())) {
+        diagnostics = parseCompileDiagnostics(
+          e.toString(),
+          mainPath: mainPath,
+          knownFiles: compilableFiles().keys.toSet(),
+        );
+        diagnosticsStale = false;
+      }
       log('Compile', 'FAILED · $e');
       showPanel(PanelTab.problems);
     } finally {

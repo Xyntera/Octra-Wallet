@@ -1149,3 +1149,28 @@ Verified locally: Studio analyze clean, Studio tests 10/10
 file, no-key-material fields, trim cap, queueDeploy capture +
 persistence, clear-sent). NOT verified: on-device retry against
 a live node (rides Abdurahman's Studio install).
+
+## 32. OctraStudio live compile diagnostics (2026-12-16)
+
+AML edits now schedule a debounced (900 ms) node compile
+(octra_compileAml / octra_compileAmlMulti, same RPCs as manual
+Compile). Results are generation-guarded — a slow compile of an
+older snapshot can never overwrite diagnostics for newer text —
+and manual Compile cancels any pending live run and syncs the
+same diagnostic list. Node error text is parsed by
+lib/ide/diagnostics.dart (file:line:col, line/column and paren
+forms; multi-line errors keep every line; unlocated messages
+stay unlocated rather than guessing). Diagnostics render as
+red gutter markers + red line numbers in the editor and as
+click-to-line rows in Problems (badge/status counts include
+them). Transport failures degrade gracefully: diagnostics go
+offline/stale (last real diagnostics kept, labelled stale, one
+log line), editing is never blocked, and the next edit retries.
+Live compiles do not overwrite compileResult — the deploy
+artifact only changes on an explicit Compile.
+Verified locally: Studio analyze clean, Studio tests 20/20
+(new diagnostics_test.dart 10/10: parser forms, offline
+classification, debounce-on-edit, clean-clears, offline-keeps-
+stale, stale-generation discard). NOT verified: the deployed
+node's exact error-text shapes (parser is defensive across
+forms) and on-device gutter rendering.

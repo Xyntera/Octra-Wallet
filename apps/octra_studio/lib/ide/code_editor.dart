@@ -78,7 +78,16 @@ class AmlController extends TextEditingController {
 class CodeEditor extends StatefulWidget {
   final AmlController controller;
   final void Function(int line, int col)? onCursor;
-  const CodeEditor({super.key, required this.controller, this.onCursor});
+
+  /// 1-based lines carrying a live-compile diagnostic; rendered
+  /// as a red gutter marker + red line number.
+  final Set<int> diagnosticLines;
+  const CodeEditor({
+    super.key,
+    required this.controller,
+    this.onCursor,
+    this.diagnosticLines = const {},
+  });
 
   @override
   State<CodeEditor> createState() => CodeEditorState();
@@ -376,11 +385,29 @@ class CodeEditorState extends State<CodeEditor> {
                         ),
                       ),
                     ),
-                    child: Text('${i + 1}',
-                        style: Ide.monoSize(_fontSize,
-                            color: i + 1 == _cursorLine
-                                ? Ide.text
-                                : Ide.faint)),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        if (widget.diagnosticLines.contains(i + 1))
+                          Container(
+                            width: 6,
+                            height: 6,
+                            margin: const EdgeInsets.only(right: 4),
+                            decoration: const BoxDecoration(
+                              color: Ide.red,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        Text('${i + 1}',
+                            style: Ide.monoSize(_fontSize,
+                                color: widget.diagnosticLines
+                                        .contains(i + 1)
+                                    ? Ide.red
+                                    : i + 1 == _cursorLine
+                                        ? Ide.text
+                                        : Ide.faint)),
+                      ],
+                    ),
                   ),
                 ),
               ),

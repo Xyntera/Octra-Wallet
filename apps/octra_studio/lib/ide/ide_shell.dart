@@ -19,6 +19,7 @@ import 'docs_view.dart';
 import 'privacy_tab.dart';
 import 'studio_bridge.dart';
 import 'wallet_tab.dart';
+import 'diagnostics.dart';
 import 'ide_state.dart';
 import 'tx_queue.dart';
 import 'ide_theme.dart';
@@ -307,6 +308,7 @@ class _IdeShellState extends State<IdeShell> {
 
   @override
   Widget build(BuildContext context) {
+    ide.attachWallet(context.read<WalletController>());
     final ctrl = context.watch<WalletController>();
     return IdeMaterialRoot(
       child: ListenableBuilder(
@@ -962,6 +964,7 @@ class _IdeShellState extends State<IdeShell> {
       key: _editorKeyFor(tab.id),
       controller: ide.editorFor(tab.id),
       onCursor: ide.setCursor,
+      diagnosticLines: ide.diagnosticLinesFor(tab.id),
     );
   }
 
@@ -1005,7 +1008,7 @@ class _IdeShellState extends State<IdeShell> {
         children: [
           Row(
             children: [
-              ptab(PanelTab.problems, 'Problems', badge: ide.problems.length),
+              ptab(PanelTab.problems, 'Problems', badge: ide.problemCount),
               ptab(PanelTab.output, 'Output'),
               ptab(PanelTab.console, 'Console'),
               ptab(PanelTab.transactions, 'Transactions', badge: ide.txQueue.where((e) => e.retryable).length),
@@ -1167,16 +1170,30 @@ class _IdeShellState extends State<IdeShell> {
   }
 
   Widget _problemsView() {
-    if (ide.problems.isEmpty) {
+    final diags = ide.diagnostics;
+    if (ide.problems.isEmpty && diags.isEmpty) {
       return Padding(
         padding: const EdgeInsets.all(14),
-        child: Text('No problems — the last compile was clean.',
+        child: Text(
+            ide.diagnosticsOffline
+                ? 'Live diagnostics paused — node unreachable. Editing is unaffected.'
+                : ide.diagnosticsRunning
+                    ? 'Checking with the node…'
+                    : 'No problems — the last compile was clean.',
             style: Ide.uiSize(12.5, color: Ide.faint)),
       );
     }
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 6),
       children: [
+        if (ide.diagnosticsOffline)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Text(
+                'Node unreachable — diagnostics below may be stale.',
+                style: Ide.uiSize(12, color: Ide.faint)),
+          ),
+        for (final d in diags) _diagnosticRow(d),
         for (final p in ide.problems)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -1190,6 +1207,35 @@ class _IdeShellState extends State<IdeShell> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _diagnosticRow(AmlDiagnostic d) {
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.error_outline, size: 14, color: Ide.red),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              d.location.isEmpty ? d.message : '${d.location}: ${d.message}',
+              style: Ide.monoSize(12, color: Ide.text),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (d.file == null || d.line == null) return row;
+    return GestureDetector(
+      onTap: () {
+        ide.openFile(d.file!);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _editorKeys[d.file!]?.currentState?.goToLine(d.line!);
+        });
+      },
+      child: row,
     );
   }
 
@@ -1375,12 +1421,12 @@ class _IdeShellState extends State<IdeShell> {
               style: st)),
           item(Text('PVAC: ${ctrl.activePvacProfile}', style: st)),
           const Spacer(),
-          if (ide.problems.isNotEmpty)
+          if (ide.problemCount > 0)
             item(
               Row(mainAxisSize: MainAxisSize.min, children: [
                 const Icon(Icons.error_outline, size: 12, color: Colors.white),
                 const SizedBox(width: 4),
-                Text('${ide.problems.length}', style: st),
+                Text('${ide.problemCount}', style: st),
               ]),
               onTap: () => ide.showPanel(PanelTab.problems),
             ),

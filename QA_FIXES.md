@@ -1232,3 +1232,30 @@ merge-save preserving AI keys, corrupt-file defaults, dark
 palette values pinned, theme switching, unknown-theme
 fallback). NOT verified: on-device light-theme contrast pass
 and wrap-off scroll feel (rides Abdurahman's Studio install).
+
+## 35. OctraStudio FHE playground, read-only (2026-12-16)
+
+New FHE Playground tab (activity bar, palette, quick open):
+read-only exploration of the PVAC private layer. Node & profile
+card: wallet PVAC profile vs node_status and
+octra_runtimeVersion (method-not-answered on older builds is
+reported as such — the profile-mismatch signal). Account
+inspector for any address (empty = current wallet): public
+balance/nonce, octra_pvacMigrationStatus (key/target/cipher
+class, proof math, route, key_switch admission + reason),
+registered PVAC public key (presence/size/prefix only), and
+encrypted-cipher presence/size — the cipher is never decrypted
+here. Your-private-balance card shows the wallet core's locally
+decrypted balance (masked when hide-balances is on) and PVAC
+key state. Live recommended fees for encrypt/decrypt/
+key_switch. Nothing signs or submits: encrypt/decrypt/private
+send/key_switch stay in the Privacy tab's existing flows (the
+playground links there), and cipher-proof migration remains
+unimplemented — the inspector shows whether an account needs
+it. Summarizers in lib/ide/fhe_inspect.dart are defensive
+across node-build schema differences.
+Verified locally: Studio analyze clean, wallet analyze clean,
+Studio tests 45/45 (new fhe_inspect_test.dart 6/6). NOT
+verified: live node responses in the panel and on-device
+rendering (rides Abdurahman's Studio install; devnet PVAC lane
+state unchanged by this read-only surface).

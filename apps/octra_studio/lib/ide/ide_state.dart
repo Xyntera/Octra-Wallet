@@ -34,6 +34,7 @@ class IdeTab {
     'ai',
     'wallet',
     'settings',
+    'fhe-playground',
   };
 
   String get label => special
@@ -48,6 +49,7 @@ class IdeTab {
           'ai': 'AI Assistant',
           'wallet': 'Wallet',
           'settings': 'Settings',
+          'fhe-playground': 'FHE Playground',
         }[id]!
       : id.split('/').last;
 

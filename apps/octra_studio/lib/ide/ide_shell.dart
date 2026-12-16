@@ -15,6 +15,7 @@ import 'chain_tools.dart';
 import 'circle_studio_tab.dart';
 import 'code_editor.dart';
 import 'dev_tools_tab.dart';
+import 'fhe_playground_tab.dart';
 import 'docs_view.dart';
 import 'privacy_tab.dart';
 import 'studio_bridge.dart';
@@ -231,6 +232,8 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('View: Developer Tools', () => ide.openTab(const IdeTab.special('dev-tools'))),
       PaletteItem('View: Chain Tools (Bridge & Swap)', () => ide.openTab(const IdeTab.special('chain-tools'))),
       PaletteItem('View: Privacy Tools', () => ide.openTab(const IdeTab.special('privacy'))),
+      PaletteItem('View: FHE Playground', () => ide.openTab(const IdeTab.special('fhe-playground')),
+          subtitle: 'read-only PVAC explorer'),
       PaletteItem('View: Documentation', () => ide.openTab(const IdeTab.special('docs'))),
       PaletteItem('View: AI Assistant', () => ide.openTab(const IdeTab.special('ai'))),
       PaletteItem('View: Wallet', () => ide.openTab(const IdeTab.special('wallet'))),
@@ -266,6 +269,7 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('Developer Tools', () => ide.openTab(const IdeTab.special('dev-tools')), subtitle: 'tab'),
       PaletteItem('Chain Tools', () => ide.openTab(const IdeTab.special('chain-tools')), subtitle: 'tab'),
       PaletteItem('Privacy', () => ide.openTab(const IdeTab.special('privacy')), subtitle: 'tab'),
+      PaletteItem('FHE Playground', () => ide.openTab(const IdeTab.special('fhe-playground')), subtitle: 'tab'),
       PaletteItem('Documentation', () => ide.openTab(const IdeTab.special('docs')), subtitle: 'tab'),
       PaletteItem('AI Assistant', () => ide.openTab(const IdeTab.special('ai')), subtitle: 'tab'),
       PaletteItem('Wallet', () => ide.openTab(const IdeTab.special('wallet')), subtitle: 'tab'),
@@ -544,6 +548,16 @@ class _IdeShellState extends State<IdeShell> {
               child: SizedBox(
                 width: 52, height: 48,
                 child: Icon(Icons.shield_outlined, size: 22, color: Ide.faint),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: 'FHE Playground — read-only PVAC explorer',
+            child: GestureDetector(
+              onTap: () => ide.openTab(const IdeTab.special('fhe-playground')),
+              child: SizedBox(
+                width: 52, height: 48,
+                child: Icon(Icons.enhanced_encryption_outlined, size: 22, color: Ide.faint),
               ),
             ),
           ),
@@ -1062,6 +1076,7 @@ class _IdeShellState extends State<IdeShell> {
         'dev-tools' => const DevToolsTab(),
         'chain-tools' => const ChainToolsTab(),
         'privacy' => const PrivacyTab(),
+        'fhe-playground' => FhePlaygroundTab(ide: ide),
         'docs' => const DocsTab(),
         'ai' => (_bridge == null || _engine == null)
             ? Center(child: Text('Starting the Studio Bridge…', style: Ide.uiSize(13, color: Ide.faint)))

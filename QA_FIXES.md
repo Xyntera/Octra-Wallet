@@ -1067,3 +1067,17 @@ analyze clean (wallet + Studio), Studio tests 4/4; flutter
 test 58/58 with the Rust library loaded and 58/58 without.
 NOT verified: CI builds per platform (owed at release pass),
 on-device signing of a real transaction through Rust.
+
+## 29. v1.5.0-beta.5 release cut (2026-12-16)
+
+Wallet 1.5.0-beta.5+18, OctraStudio 1.1.0-beta.4+5. Ships
+sections 19-28: W2-2/W2-5 circle-browser hardening, R-1
+EIP-55 recipient checks, the chunk-fee boundary fix, and
+Rust core slices 1-7 (chunks, EIP-55/address, sealed,
+vault, tx helpers, HD derivation, Ed25519 signing), plus
+the CI pre-flight patch (3f2e94af: Windows Rust PATH fix,
+bundled-library assertions). This is the first Actions run
+of the per-platform Rust build steps; results recorded in
+the release run. Release notes in
+docs/release-notes-v1.5.0-beta.5.md. Supersedes the
+beta.4 install/test.

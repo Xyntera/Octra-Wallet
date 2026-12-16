@@ -1528,3 +1528,35 @@ mainnet key_switch untested (first real registration is the
 proof), devnet PVAC lane dead, bridge runtime writes not
 live-verified against a node, on-device dialogs/rendering
 ride Abdurahman's install.
+
+## 41. PVAC glue plan item 1: byte-compat vector harness (2026-12-16)
+
+Abdurahman tapped "Build the glue plan after beta.6" (feasibility
+verdict: port the glue, not the FHE core). Item 1 is the Dec 5
+tripwire automated: `native/cpp/pvac_vectors.py` pins the
+deterministic surface of both vendored stacks to fixed-seed
+vectors generated from the C++ core itself
+(`native/cpp/vectors/vectors.json` + `vectors/corpus/cipher_v1..v5.bin`,
+provenance + regeneration documented in the script header).
+Pinned per profile: keygen pubkey SHA-256/length (anchors
+reproduced: legacy 95f9e13083de12050b231f27…, extended
+87ab83b3a63846db47f70d7a… for seed 0..31), aes_kat
+38ef214f42fc92da82c20dc20374ad63, seeded-encrypt cipher hashes
+(90046250 µOCT; legacy v2 42017 B, extended v3 42097 B),
+encrypt_balance Pedersen commitment + cipher hash, view keypair.
+Corpus: v2/v3 are the stacks' native seeded ciphers; v1 is
+derived from v2 by stripping layer PC sections, v4/v5 from v3 by
+stripping R_com/R_PC/PC (pvac_serialize.hpp read_layer version
+rules), each decrypt-verified at generation. Behaviour pins:
+legacy reads v1/v2 and errors on v3+; extended reads v3/v4/v5 and
+*silently mis-decodes* v1/v2 (ok:true, field_hi != 0) — pinned
+deliberately so an upstream fix (or further drift) fails loudly
+and forces a deliberate pin update. Malformed ciphers (bad
+magic/version, truncated, empty) must error on both stacks.
+Wired as a test step after the smoke test in
+flutter-native-mobile, flutter-desktop and release workflows (no
+new Actions triggers; [skip ci] commits do not run it — it runs
+at the next release pass). Verified locally: --generate and
+check mode both green against the host build. Runtime is
+minutes-scale (keygen + zero proof per profile); that is the
+price of pinning the real surface, paid only in CI.

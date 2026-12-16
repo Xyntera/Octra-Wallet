@@ -79,6 +79,10 @@ jobs:
         working-directory: Octra-Wallet
         run: python3 native/cpp/smoke_test.py native/cpp/target/local/liboctra_core.so
 
+      - name: PVAC byte-compat vectors (Dec 5 tripwire)
+        working-directory: Octra-Wallet
+        run: python3 native/cpp/pvac_vectors.py native/cpp/target/local/liboctra_core.so
+
       - name: Upload host native core
         uses: actions/upload-artifact@v4
         with:

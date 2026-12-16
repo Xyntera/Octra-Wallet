@@ -1369,3 +1369,69 @@ open_view). NOT verified: fhe_inspect against a live node
 (read paths mirror the FHE Playground tab), on-device approval
 cards for the new ASK tools and docs rendering (rides
 Abdurahman's Studio install).
+
+## 38. PVAC profile routing by node capability (2026-12-16)
+
+Mainnet upgraded to the v3.0.0 node generation (runtime profile
+16, activation epoch 2,632,742), so the network-name hardcode
+(devnet extended / mainnet legacy) was wrong where it mattered:
+mainnet registration still took the legacy
+`octra_registerPvacPubkey` RPC that v3 nodes refuse. The profile
+now follows the connected node. New `lib/pvac_capability.dart`
+(pure, unit-tested): `pvacCapabilityFromNode` selects extended vs
+legacy from `octra_pvacMigrationStatus` first (proof_math wide +
+target_key_class current; legacy target/narrow proof = legacy),
+then `octra_runtimeVersion` (node generation ≥3 or consensus
+profile ≥16 = extended, pre-3 = legacy), else the historical
+network-name fallback. `WalletController.refreshPvacCapability`
+probes runtime first, migration status only when runtime is
+missing/inconclusive, caches per endpoint (node answers for the
+session, fallback answers 60 s), and is awaited by refresh (before
+the encrypted-balance decode), ensurePvacRegistered and the
+stealth scan, and fired on init/network switch — so
+`activePvacProfile`, the PvacWorker injection and every Studio
+surface inherit the capability answer. Registration-cache keys
+are profile-scoped so a profile flip cannot reuse a stale
+"ready". Extended nodes register via the existing canonical
+key_switch (`_submitPvacKeySwitch`); the legacy RPC remains only
+for legacy nodes. Live read-only probes 2026-12-16 confirmed both
+schemas (mainnet: key_switch_admitted/can_keyed_migrate; devnet:
+can_v3_migrate/entitlement_*; both proof_math wide, target
+current, route direct_key_switch; mainnet encrypt recommended
+3,375 ou).
+
+Two decision fixes inside the key_switch route. (1)
+`can_key_switch` is no longer a gate: it reads false on mainnet
+for a fresh empty account (key_switch_admitted false alongside
+direct_key_switch) while devnet reads true for the same shape,
+and webcli submits the empty key_switch without consulting it —
+the old gate would have blocked every fresh mainnet registration.
+The node stays final arbiter; its rejection surfaces verbatim.
+(2) Legacy accounts get an honest guided stop instead of a raw
+error or a bogus different-seed conflict: legacy key/cipher class
+or a non-direct migration route sets pvacKeyState 'migration'
+(Home card footer + menu label), shows plain-language guidance
+(funds not lost, private features paused, migrate via the
+official webcli, wallet picks the new key up after), and submits
+nothing. Full cipher-proof migration parity is deliberately NOT
+attempted here — follow-up decision for Abdurahman: port webcli's
+cipher-proof/history migration into the wallet, or keep pointing
+legacy accounts at webcli. Fee audit: UI fee displays already
+read octra_recommendedFee dynamically; the offline fallback table
+still carried the ~5 OCT era (encrypt/decrypt/stealth recommended
+5.3–5.5M ou) and is now modest (3,000 min / 10,000 recommended,
+key_switch explicit) so a fallback can be rejected but never
+overcharge. No re-vendor (webcli upstream unchanged a9a6ce6);
+dual-profile core routing untouched.
+Verified locally: wallet analyze clean, Studio analyze clean,
+wallet tests 94/94 (new pvac_capability_test.dart 18/18: both
+live schema variants, extended/legacy/no-answer routing, guided
+-stop triggers, fresh-mainnet can_key_switch=false allowance),
+Studio tests 54/54. NOT verified: live mainnet key_switch
+submission (state-changing mainnet calls are never made from
+here; key_switch_admitted=false may mean the lane rejects or
+drops it — first real registration is the proof), devnet
+key_switch landing (PVAC lane liveness-dead since Dec 10, no
+submission attempted), legacy-account guided stop against a real
+legacy account (decision logic unit-tested only), on-device
+profile display after the mainnet flip.

@@ -14,6 +14,7 @@ import 'native/octra_rust_core.dart';
 import 'native/pvac_worker.dart';
 import 'rpc.dart';
 import 'models.dart';
+import 'pvac_capability.dart';
 import 'utils/derivation.dart' as crypto_utils;
 import 'utils/circle_bridge_policy.dart';
 import 'utils/circle_sealed.dart';
@@ -162,14 +163,105 @@ class WalletController extends ChangeNotifier {
   bool get isDevnetSync => _networkProfileCache == 'devnet';
   bool get isMainnetSync => _networkProfileCache != 'devnet';
 
-  /// PVAC key profile for the active network. The networks currently
-  /// run different node generations: mainnet accepts only legacy-v1
-  /// keys, devnet runs the extended profile. Both stacks ship in the
-  /// native core; every privacy operation routes through this.
-  String get activePvacProfile => isDevnetSync ? 'extended' : 'legacy';
+  /// Historical network-name default, used only until the connected
+  /// node answers the capability probe (or when it never does — an
+  /// old node without the v3 methods).
+  String get _pvacFallbackProfile => isDevnetSync ? 'extended' : 'legacy';
+
+  /// Capability answers cached per endpoint URL. Node answers are
+  /// kept for the session (a node does not change generation under
+  /// a running app); fallback answers expire quickly so a node that
+  /// was briefly unreachable gets re-probed.
+  final Map<String, PvacNodeCapability> _pvacCapabilityByEndpoint = {};
+  final Map<String, DateTime> _pvacCapabilityAt = {};
+  final Map<String, Future<PvacNodeCapability>>
+      _pvacCapabilityInFlight = {};
+
+  /// The capability answer for the current endpoint, if probed yet.
+  PvacNodeCapability? get pvacCapability =>
+      _pvacCapabilityByEndpoint[rpcBaseUrlSync];
+
+  /// PVAC key profile for the connected node. Both stacks ship in
+  /// the native core; every privacy operation routes through this.
+  /// Since mainnet upgraded to the v3 node generation the profile
+  /// follows the node's own capability answer (see
+  /// [refreshPvacCapability]), not the network name — the name is
+  /// only the pre-probe / no-answer fallback.
+  String get activePvacProfile =>
+      pvacCapability?.profile ?? _pvacFallbackProfile;
 
   void _syncPvacProfile() {
     pvacWorker.pvacProfile = activePvacProfile;
+  }
+
+  /// Probes the connected node for its PVAC generation and caches
+  /// the answer per endpoint. `octra_runtimeVersion` first; when it
+  /// is missing or inconclusive, `octra_pvacMigrationStatus` (for
+  /// the current wallet, or a well-known empty probe address when
+  /// no wallet is loaded — read-only either way). Never throws:
+  /// no answer means the network-name fallback.
+  Future<PvacNodeCapability> refreshPvacCapability({
+    bool force = false,
+  }) {
+    final endpoint = rpcBaseUrlSync;
+    final cached = _pvacCapabilityByEndpoint[endpoint];
+    final cachedAt = _pvacCapabilityAt[endpoint];
+    if (!force && cached != null && cachedAt != null) {
+      final age = DateTime.now().difference(cachedAt);
+      if (cached.fromNode || age < const Duration(seconds: 60)) {
+        return Future.value(cached);
+      }
+    }
+    final inFlight = _pvacCapabilityInFlight[endpoint];
+    if (inFlight != null) return inFlight;
+    final client = rpc;
+    final fallback = _pvacFallbackProfile;
+    final probeAddress = currentWallet?.address ??
+        'oct11111111111111111111111111111111111111111111';
+    final future = () async {
+      Map<String, dynamic>? runtime;
+      Map<String, dynamic>? migration;
+      try {
+        final res = await client.rpcCall('octra_runtimeVersion', []);
+        final result = client.rpcResult(res);
+        if (result is Map) runtime = Map<String, dynamic>.from(result);
+      } catch (e) {
+        debugPrint('PVAC capability runtime probe failed: $e');
+      }
+      var capability = pvacCapabilityFromNode(
+        runtimeVersion: runtime,
+        fallbackProfile: fallback,
+      );
+      if (!capability.fromNode) {
+        try {
+          final res = await client
+              .rpcCall('octra_pvacMigrationStatus', [probeAddress]);
+          final result = client.rpcResult(res);
+          if (result is Map) {
+            migration = Map<String, dynamic>.from(result);
+          }
+        } catch (e) {
+          debugPrint('PVAC capability migration probe failed: $e');
+        }
+        capability = pvacCapabilityFromNode(
+          runtimeVersion: runtime,
+          migrationStatus: migration,
+          fallbackProfile: fallback,
+        );
+      }
+      // Only cache if the endpoint is still the one we probed; a
+      // network switch mid-probe must not poison the new endpoint.
+      _pvacCapabilityByEndpoint[endpoint] = capability;
+      _pvacCapabilityAt[endpoint] = DateTime.now();
+      if (endpoint == rpcBaseUrlSync) {
+        _syncPvacProfile();
+        notifyListeners();
+      }
+      return capability;
+    }();
+    _pvacCapabilityInFlight[endpoint] = future;
+    future.whenComplete(() => _pvacCapabilityInFlight.remove(endpoint));
+    return future;
   }
   String get networkProfileSync => _networkProfileCache;
   String get activeNetworkLabelSync => isDevnetSync ? 'Devnet' : 'Mainnet';
@@ -233,6 +325,9 @@ class WalletController extends ChangeNotifier {
 
     rpc = RpcClient(baseUrl: rpcBaseUrlSync);
     _syncPvacProfile();
+    // Re-probe the new endpoint's PVAC generation in the background;
+    // privacy flows await the same probe before acting.
+    unawaited(refreshPvacCapability());
     await _storage.write(key: 'network_profile', value: _networkProfileCache);
     await _storage.write(
         key: 'mainnet_rpc_base_url', value: _mainnetRpcBaseUrlCache);
@@ -343,7 +438,9 @@ class WalletController extends ChangeNotifier {
   /// PVAC key state for the current wallet + network, surfaced on the
   /// Home private-balance card and the menu: 'unknown' | 'checking' |
   /// 'ready' | 'setup' (not registered yet) | 'conflict' (a different
-  /// seed's key is on-chain). Set by [ensurePvacRegistered] at every
+  /// seed's key is on-chain) | 'migration' (legacy PVAC state on an
+  /// extended node — guided stop, see pvacLegacyMigrationGuidance).
+  /// Set by [ensurePvacRegistered] at every
   /// outcome; scoped so a wallet or network switch never shows a
   /// stale state.
   String pvacKeyState = 'unknown';
@@ -481,6 +578,7 @@ class WalletController extends ChangeNotifier {
     }
 
     rpc = RpcClient(baseUrl: rpcBaseUrlSync);
+    unawaited(refreshPvacCapability());
     await _storage.write(
         key: 'mainnet_rpc_base_url', value: _mainnetRpcBaseUrlCache);
     await _storage.write(
@@ -1204,6 +1302,9 @@ class WalletController extends ChangeNotifier {
   /// REFRESH ALL DATA
   Future<void> refresh() async {
     if (currentWallet == null) return;
+    // The encrypted-balance decode below must use the node's actual
+    // profile; a stale network-name guess mis-decodes silently.
+    await refreshPvacCapability();
     _syncPvacProfile();
     final wallet = currentWallet!; // Use local var for thread safetyish
     final refreshId = ++_refreshSerial;
@@ -1826,23 +1927,34 @@ class WalletController extends ChangeNotifier {
         'recommended': '200000',
         'fast': '400000',
       },
+      // PVAC fees collapsed with the v3 node (live encrypt/key_switch
+      // recommended ≈ 3,375 ou on mainnet, 2026-12-16). These are
+      // offline fallbacks only — the node's octra_recommendedFee
+      // answer always wins — so they stay modest: a too-low fallback
+      // is rejected by the node, a too-high one would overcharge.
       'encrypt': {
-        'minimum': '5000000',
+        'minimum': '3000',
         'base_fee': '3000',
-        'recommended': '5300000',
-        'fast': '10600000',
+        'recommended': '10000',
+        'fast': '20000',
       },
       'decrypt': {
-        'minimum': '5000000',
+        'minimum': '3000',
         'base_fee': '3000',
-        'recommended': '5300000',
-        'fast': '10600000',
+        'recommended': '10000',
+        'fast': '20000',
+      },
+      'key_switch': {
+        'minimum': '3000',
+        'base_fee': '3000',
+        'recommended': '10000',
+        'fast': '20000',
       },
       'stealth': {
-        'minimum': '5000000',
-        'base_fee': '5000000',
-        'recommended': '5500000',
-        'fast': '11000000',
+        'minimum': '3000',
+        'base_fee': '3000',
+        'recommended': '10000',
+        'fast': '20000',
       },
       'claim': {
         'minimum': '3000',
@@ -3543,6 +3655,8 @@ class WalletController extends ChangeNotifier {
   Future<List<Map<String, dynamic>>> scanStealthTransfers() async {
     final wallet = currentWallet;
     if (wallet == null || !nativeCore.isAvailable) return pendingClaims;
+    await refreshPvacCapability();
+    _syncPvacProfile();
 
     final generation = ++_stealthScanGeneration;
     bool cancelled() =>
@@ -3797,8 +3911,10 @@ class WalletController extends ChangeNotifier {
     return future;
   }
 
+  String _pvacCacheKey(String address) => '$address|$activePvacProfile';
+
   bool _isPvacCached(String address) {
-    final t = _pvacRegistrationCache[address];
+    final t = _pvacRegistrationCache[_pvacCacheKey(address)];
     return t != null &&
         DateTime.now().difference(t) < const Duration(minutes: 5);
   }
@@ -3814,6 +3930,12 @@ class WalletController extends ChangeNotifier {
       // Watch-only wallets have no PVAC key to register.
       return false;
     }
+
+    // The node's own generation decides the profile (and therefore
+    // which local key we derive and which registration route we
+    // take) — never the network name alone.
+    await refreshPvacCapability();
+    _syncPvacProfile();
 
     // Fast path: skip key derivation + RPC check if recently confirmed.
     if (_isPvacCached(wallet.address)) {
@@ -3844,8 +3966,31 @@ class WalletController extends ChangeNotifier {
 
     final remote = await rpc.getPvacPubkeyRpc(wallet.address);
     final remotePvacPubkey = remote?['pvac_pubkey']?.toString();
+
+    // On an extended node, read the account's migration status once:
+    // it distinguishes a legacy-key account (guided stop) from a
+    // genuine different-seed conflict, and the key_switch route
+    // below reuses it instead of asking twice. A failed read falls
+    // through to the existing logic; the submit path re-checks.
+    Map<String, dynamic>? migrationStatus;
+    if (activePvacProfile == 'extended' &&
+        remotePvacPubkey != localPvacPubkey) {
+      try {
+        migrationStatus = await pvacMigrationStatus(wallet.address);
+      } catch (e) {
+        debugPrint('PVAC migration status read failed: $e');
+      }
+      if (migrationStatus != null &&
+          pvacStatusShowsLegacyState(migrationStatus)) {
+        lastPvacRegistrationError = pvacLegacyMigrationGuidance;
+        _setPvacKeyState('migration');
+        return false;
+      }
+    }
+
     if (remotePvacPubkey == localPvacPubkey) {
-      _pvacRegistrationCache[wallet.address] = DateTime.now();
+      _pvacRegistrationCache[_pvacCacheKey(wallet.address)] =
+          DateTime.now();
       lastPvacRegistrationError = null;
       _setPvacKeyState('ready');
       return true;
@@ -3875,10 +4020,10 @@ class WalletController extends ChangeNotifier {
       return false;
     }
 
-    // The devnet node (v3) refuses the legacy registration RPC and
-    // requires a canonical key_switch transaction; mainnet's node
-    // still takes the RPC. Route by the active PVAC profile, which
-    // follows the network.
+    // Extended-generation nodes (devnet, and mainnet since its v3
+    // upgrade) refuse the legacy registration RPC and require a
+    // canonical key_switch transaction; only a legacy node still
+    // takes the RPC. Route by the capability-derived profile.
     final RpcResponse res;
     if (activePvacProfile == 'extended') {
       res = await _submitPvacKeySwitch(
@@ -3886,6 +4031,7 @@ class WalletController extends ChangeNotifier {
         localPvacPubkey,
         aesKatHex,
         showProgress: showProgress,
+        migrationStatus: migrationStatus,
       );
     } else {
       final publicKeyBase64 = await _walletPublicKeyBase64(wallet);
@@ -3905,7 +4051,8 @@ class WalletController extends ChangeNotifier {
     }
 
     if (rpc.rpcError(res) == null) {
-      _pvacRegistrationCache[wallet.address] = DateTime.now();
+      _pvacRegistrationCache[_pvacCacheKey(wallet.address)] =
+          DateTime.now();
       lastPvacRegistrationError = null;
       _setPvacKeyState('ready');
       return true;
@@ -3913,9 +4060,14 @@ class WalletController extends ChangeNotifier {
     final error = rpc.rpcError(res) ?? res.text;
     final alreadyRegistered = error.contains('already registered');
     if (alreadyRegistered) {
-      _pvacRegistrationCache[wallet.address] = DateTime.now();
+      _pvacRegistrationCache[_pvacCacheKey(wallet.address)] =
+          DateTime.now();
       lastPvacRegistrationError = null;
       _setPvacKeyState('ready');
+    } else if (error == pvacLegacyMigrationGuidance) {
+      // Guided stop from the key_switch route: show it verbatim.
+      lastPvacRegistrationError = error;
+      _setPvacKeyState('migration');
     } else {
       lastPvacRegistrationError = 'The network rejected the PVAC key: $error';
       _setPvacKeyState('setup');
@@ -3923,8 +4075,9 @@ class WalletController extends ChangeNotifier {
     return alreadyRegistered;
   }
 
-  /// Canonical PVAC registration for the extended profile (devnet
-  /// node v3): a signed `key_switch` transaction to the wallet's own
+  /// Canonical PVAC registration for the extended profile (v3 node
+  /// generation — devnet, and mainnet since its upgrade): a signed
+  /// `key_switch` transaction to the wallet's own
   /// address, mirroring webcli's fill_pvac_key_switch_tx. The
   /// migration status decides the route and the proof policy:
   /// proof_math "wide" selects the wide scalar rule, and proof_key
@@ -3941,26 +4094,27 @@ class WalletController extends ChangeNotifier {
     String localPvacPubkey,
     String aesKatHex, {
     bool showProgress = true,
+    Map<String, dynamic>? migrationStatus,
   }) async {
-    final statusRes =
-        await rpc.rpcCall('octra_pvacMigrationStatus', [wallet.address]);
-    final statusErr = rpc.rpcError(statusRes);
-    if (statusErr != null) return RpcResponse(0, statusErr, null);
-    final status = rpc.rpcResult(statusRes);
-    if (status is! Map) {
-      return RpcResponse(0, 'Unexpected migration status response', null);
+    Map<String, dynamic> status;
+    if (migrationStatus != null) {
+      status = migrationStatus;
+    } else {
+      final statusRes =
+          await rpc.rpcCall('octra_pvacMigrationStatus', [wallet.address]);
+      final statusErr = rpc.rpcError(statusRes);
+      if (statusErr != null) return RpcResponse(0, statusErr, null);
+      final result = rpc.rpcResult(statusRes);
+      if (result is! Map) {
+        return RpcResponse(0, 'Unexpected migration status response', null);
+      }
+      status = Map<String, dynamic>.from(result);
     }
-    final keyClass = status['key_class']?.toString() ?? '';
-    final cipherClass = status['cipher_class']?.toString() ?? '';
-    final canSwitch = status['can_key_switch'] == true;
-    if (!canSwitch ||
-        (keyClass != 'missing' && keyClass != 'current') ||
-        (cipherClass != 'empty' && cipherClass != 'current')) {
-      return RpcResponse(
-          0,
-          'This account holds PVAC state that needs the full key '
-          'migration flow, which is not supported in this build yet.',
-          null);
+    final decision = pvacKeySwitchDecision(status);
+    if (!decision.allowed) {
+      // Legacy key/cipher state: honest guided stop, no submission.
+      _setPvacKeyState('migration');
+      return RpcResponse(0, pvacLegacyMigrationGuidance, null);
     }
     final wide = status['proof_math']?.toString() == 'wide';
     final encData = <String, dynamic>{

@@ -1106,6 +1106,16 @@ class _DashboardTabState extends State<DashboardTab> {
                 'Key conflict — a different seed registered this address'),
           ),
         ]);
+      case 'migration':
+        return Row(children: [
+          dot(const Color(0xFFFF9F0A)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: label(
+                'Private balance needs migration after the network '
+                'upgrade — tap Register PVAC Key for details'),
+          ),
+        ]);
       case 'checking':
         return Row(children: [
           const CupertinoActivityIndicator(radius: 7),
@@ -1344,6 +1354,7 @@ class _DashboardTabState extends State<DashboardTab> {
                                       'ready' => 'Key active',
                                       'setup' => 'Setup needed',
                                       'conflict' => 'Key conflict',
+                                      'migration' => 'Migration needed',
                                       'checking' => 'Checking…',
                                       _ => 'Status unknown',
                                     },

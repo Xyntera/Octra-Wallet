@@ -20,6 +20,7 @@ import 'privacy_tab.dart';
 import 'studio_bridge.dart';
 import 'wallet_tab.dart';
 import 'ide_state.dart';
+import 'tx_queue.dart';
 import 'ide_theme.dart';
 import 'palette.dart';
 import 'welcome.dart';
@@ -228,6 +229,7 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('Panel: Problems', () => ide.showPanel(PanelTab.problems)),
       PaletteItem('Panel: Output', () => ide.showPanel(PanelTab.output)),
       PaletteItem('Panel: Console', () => ide.showPanel(PanelTab.console)),
+      PaletteItem('Panel: Transactions', () => ide.showPanel(PanelTab.transactions)),
     ];
   }
 
@@ -1006,7 +1008,7 @@ class _IdeShellState extends State<IdeShell> {
               ptab(PanelTab.problems, 'Problems', badge: ide.problems.length),
               ptab(PanelTab.output, 'Output'),
               ptab(PanelTab.console, 'Console'),
-              ptab(PanelTab.transactions, 'Transactions'),
+              ptab(PanelTab.transactions, 'Transactions', badge: ide.txQueue.where((e) => e.retryable).length),
               const Spacer(),
               if (ide.panelTab == PanelTab.output)
                 PopupMenuButton<String>(
@@ -1036,17 +1038,131 @@ class _IdeShellState extends State<IdeShell> {
               PanelTab.problems => _problemsView(),
               PanelTab.output => _outputView(),
               PanelTab.console => _ConsolePanel(rpcUrl: ctrl.rpcBaseUrlSync),
-              PanelTab.transactions => Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Text(
-                      'No saved transactions. Broadcasts that fail will land '
-                      'here for retry when the offline tx queue ships (P4).',
-                      style: Ide.uiSize(12.5, color: Ide.faint)),
-                ),
+              PanelTab.transactions => _transactionsView(ctrl),
             },
           ),
         ],
       ),
+    );
+  }
+
+  Future<void> _retryQueuedFlow(SavedTx entry) async {
+    final ctrl = _ctrl;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF25252F),
+        title: Text('Retry saved transaction?',
+            style: Ide.uiSize(17, color: Colors.white, weight: FontWeight.w600)),
+        content: Text(
+            '${entry.label}\nNetwork: ${entry.network}\n'
+            'Wallet: ${entry.walletAddress}\n'
+            'Attempts so far: ${entry.attempts}\n\n'
+            'This signs and broadcasts a real transaction now.',
+            style: Ide.uiSize(13.5, color: Ide.muted)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Sign & broadcast')),
+        ],
+      ),
+    );
+    if (ok == true && mounted) await ide.retryQueuedTx(ctrl, entry);
+  }
+
+  Widget _transactionsView(WalletController ctrl) {
+    final entries = ide.txQueue.reversed.toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+          child: Row(
+            children: [
+              Text(
+                  entries.isEmpty
+                      ? 'No saved transactions. Failed broadcasts land here for retry; queued deploys survive restarts.'
+                      : '${entries.where((e) => e.retryable).length} waiting · ${entries.length} total',
+                  style: Ide.uiSize(12, color: Ide.faint)),
+              const Spacer(),
+              TextButton(
+                onPressed: ide.compileResult == null
+                    ? null
+                    : () => ide.queueDeploy(
+                          network: ctrl.isDevnetSync ? 'devnet' : 'mainnet',
+                          walletAddress: ctrl.currentWallet?.address ?? '',
+                          params: _params.text,
+                        ),
+                child: const Text('Queue current deploy'),
+              ),
+              TextButton(
+                onPressed: entries.any((e) => e.status == SavedTxStatus.sent)
+                    ? () => ide.clearSentTxs()
+                    : null,
+                child: const Text('Clear sent'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: entries.isEmpty
+              ? const SizedBox.shrink()
+              : ListView.builder(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  itemCount: entries.length,
+                  itemBuilder: (_, i) {
+                    final e = entries[i];
+                    final color = switch (e.status) {
+                      SavedTxStatus.queued => Ide.accent,
+                      SavedTxStatus.failed => Ide.red,
+                      SavedTxStatus.sent => Ide.green,
+                    };
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                              e.status == SavedTxStatus.sent
+                                  ? Icons.check_circle_outline
+                                  : e.status == SavedTxStatus.failed
+                                      ? Icons.error_outline
+                                      : Icons.schedule,
+                              size: 15,
+                              color: color),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                    '${e.label} · ${e.status.name} · ${e.network} · attempts ${e.attempts}',
+                                    style: Ide.uiSize(12.5, color: Ide.text)),
+                                if (e.resultAddress != null)
+                                  SelectableText('deployed at ${e.resultAddress}',
+                                      style: Ide.monoSize(11, color: Ide.muted)),
+                                if (e.lastError != null)
+                                  SelectableText(e.lastError!,
+                                      style: Ide.monoSize(11, color: Ide.red)),
+                              ],
+                            ),
+                          ),
+                          if (e.retryable)
+                            TextButton(
+                              onPressed: ide.deploying ? null : () => _retryQueuedFlow(e),
+                              child: const Text('Retry'),
+                            ),
+                          IconButton(
+                            tooltip: 'Remove',
+                            icon: const Icon(Icons.close, size: 14, color: Ide.muted),
+                            onPressed: () => ide.removeQueuedTx(e.id),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 

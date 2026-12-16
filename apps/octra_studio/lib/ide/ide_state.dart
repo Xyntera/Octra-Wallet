@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:ouqro_wallet/wallet.dart';
 
 import 'code_editor.dart';
+import 'tx_queue.dart';
 
 enum SideView { explorer, search, circles, contracts, accounts }
 
@@ -84,9 +85,149 @@ class IdeController extends ChangeNotifier {
   int cursorLine = 1;
   int cursorCol = 1;
 
-  IdeController() {
+  IdeController({TxQueueStore? txQueueStore})
+      : _txQueueStore = txQueueStore ?? TxQueueStore() {
     log('Studio', 'OctraStudio workbench ready.');
     log('Studio', 'Pick a template in the Explorer or open a project.');
+    loadTxQueue();
+  }
+
+  // ── saved transaction queue ──────────────────────────────────
+  // Persisted deploy intents (public material only — no keys or
+  // signed payloads). Failed broadcasts land here for retry;
+  // retry re-signs fresh after the shell's native confirmation
+  // and refuses to cross network or wallet.
+  final TxQueueStore _txQueueStore;
+  final List<SavedTx> txQueue = [];
+  bool txQueueLoaded = false;
+  Future<void>? _txQueueLoadFuture;
+
+  /// Idempotent: the constructor kicks this off, and every queue
+  /// mutation awaits the same future first, so a late load can
+  /// never overwrite entries added in the meantime.
+  Future<void> loadTxQueue() =>
+      _txQueueLoadFuture ??= _loadTxQueueOnce();
+
+  Future<void> _loadTxQueueOnce() async {
+    final entries = await _txQueueStore.load();
+    txQueue
+      ..clear()
+      ..addAll(entries);
+    txQueueLoaded = true;
+    if (entries.any((e) => e.retryable)) {
+      log('Studio',
+          '${entries.where((e) => e.retryable).length} saved transaction(s) waiting in the queue.');
+    }
+    notifyListeners();
+  }
+
+  Future<void> _persistTxQueue() async {
+    try {
+      await _txQueueStore.save(txQueue);
+    } catch (e) {
+      log('Studio', 'Could not persist the transaction queue: $e');
+    }
+    notifyListeners();
+  }
+
+  /// Queue the current compile as a deploy intent without signing
+  /// anything. Returns the entry, or null when there is no compile.
+  Future<SavedTx?> queueDeploy({
+    required String network,
+    required String walletAddress,
+    String? params,
+  }) async {
+    await loadTxQueue();
+    final result = compileResult;
+    if (result == null) return null;
+    final entry = SavedTx(
+      id: TxQueueStore.newId(),
+      kind: 'program_deploy',
+      label: 'Deploy "$projectName"',
+      createdAt: DateTime.now(),
+      network: network,
+      walletAddress: walletAddress,
+      payload: {
+        'project': projectName,
+        'bytecodeB64': (result['bytecode'] ?? '').toString(),
+        'deployPayload': result['deploy_payload']?.toString(),
+        'params': (params == null || params.trim().isEmpty)
+            ? null
+            : params.trim(),
+        'feeOu': deployFeeOu,
+      },
+    );
+    txQueue.add(entry);
+    await _persistTxQueue();
+    log('Deploy', 'Queued deploy of "$projectName" for later.');
+    showPanel(PanelTab.transactions);
+    return entry;
+  }
+
+  Future<void> removeQueuedTx(String id) async {
+    await loadTxQueue();
+    txQueue.removeWhere((e) => e.id == id);
+    await _persistTxQueue();
+  }
+
+  Future<void> clearSentTxs() async {
+    await loadTxQueue();
+    txQueue.removeWhere((e) => e.status == SavedTxStatus.sent);
+    await _persistTxQueue();
+  }
+
+  /// Retry one queued deploy. The shell confirms natively first;
+  /// this additionally refuses when the active network or wallet
+  /// differs from queue time.
+  Future<void> retryQueuedTx(WalletController ctrl, SavedTx entry) async {
+    if (deploying || !entry.retryable) return;
+    final network = ctrl.isDevnetSync ? 'devnet' : 'mainnet';
+    if (entry.network != network) {
+      entry.lastError =
+          'Queued for ${entry.network}, but $network is active. '
+          'Switch networks to retry.';
+      entry.updatedAt = DateTime.now();
+      await _persistTxQueue();
+      log('Deploy', 'Retry refused: ${entry.lastError}');
+      return;
+    }
+    final wallet = ctrl.currentWallet?.address ?? '';
+    if (entry.walletAddress.isNotEmpty && entry.walletAddress != wallet) {
+      entry.lastError =
+          'Queued from a different wallet (${entry.walletAddress}). '
+          'Switch back to retry.';
+      entry.updatedAt = DateTime.now();
+      await _persistTxQueue();
+      log('Deploy', 'Retry refused: ${entry.lastError}');
+      return;
+    }
+    deploying = true;
+    entry.attempts += 1;
+    entry.updatedAt = DateTime.now();
+    notifyListeners();
+    log('Deploy', 'Retrying ${entry.label} (attempt ${entry.attempts})…');
+    try {
+      final deployed = await ctrl.deployProgram(
+        bytecodeB64: (entry.payload['bytecodeB64'] ?? '').toString(),
+        deployPayload: entry.payload['deployPayload']?.toString(),
+        params: entry.payload['params']?.toString(),
+      );
+      entry.status = SavedTxStatus.sent;
+      entry.resultAddress = deployed['address']?.toString();
+      entry.lastError = null;
+      deployedAddress = entry.resultAddress;
+      log('Deploy',
+          'Deployed at ${entry.resultAddress} · fee ${deployed['fee_ou']} ou');
+    } catch (e) {
+      entry.status = SavedTxStatus.failed;
+      entry.lastError = e.toString();
+      log('Deploy', 'Retry FAILED · $e');
+    } finally {
+      entry.updatedAt = DateTime.now();
+      deploying = false;
+      await _persistTxQueue();
+      showPanel(PanelTab.transactions);
+    }
   }
 
   AmlController editorFor(String path) {
@@ -336,7 +477,32 @@ class IdeController extends ChangeNotifier {
     } catch (e) {
       problems.add('Deploy failed: $e');
       log('Deploy', 'FAILED · $e');
-      showPanel(PanelTab.problems);
+      // The broadcast failed — save the intent so it can be
+      // retried from the Transactions panel after a restart.
+      final entry = SavedTx(
+        id: TxQueueStore.newId(),
+        kind: 'program_deploy',
+        label: 'Deploy "$projectName"',
+        createdAt: DateTime.now(),
+        network: ctrl.isDevnetSync ? 'devnet' : 'mainnet',
+        walletAddress: ctrl.currentWallet?.address ?? '',
+        payload: {
+          'project': projectName,
+          'bytecodeB64': (result['bytecode'] ?? '').toString(),
+          'deployPayload': result['deploy_payload']?.toString(),
+          'params':
+              (params == null || params.trim().isEmpty) ? null : params.trim(),
+          'feeOu': deployFeeOu,
+        },
+        status: SavedTxStatus.failed,
+        attempts: 1,
+        lastError: e.toString(),
+        updatedAt: DateTime.now(),
+      );
+      txQueue.add(entry);
+      await _persistTxQueue();
+      log('Deploy', 'Saved to the transaction queue for retry.');
+      showPanel(PanelTab.transactions);
     } finally {
       deploying = false;
       notifyListeners();

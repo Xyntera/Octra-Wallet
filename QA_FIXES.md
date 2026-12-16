@@ -1124,3 +1124,28 @@ deferred methods acquire no read scope, required-field errors,
 target-override denial, params/subject framing, grant text).
 NOT verified: live node responses for the new reads (no circle
 exercising them on devnet yet), on-device grant dialogs.
+
+## 31. OctraStudio saved transaction queue (2026-12-16)
+
+The Transactions panel placeholder is now a persisted queue
+(apps/octra_studio/lib/ide/tx_queue.dart, JSON at
+~/.octra-studio-tx-queue.json, write-then-rename, capped at 100
+entries with sent dropped first; corrupt files load as empty).
+Entries store public deploy material only (bytecode, deploy
+payload, params, project, network, wallet address) — no keys,
+PINs or signed payloads, so nothing can broadcast itself after
+a restart. Failed deploy broadcasts land in the queue
+automatically (status failed, attempts, error); "Queue current
+deploy" saves a compile without signing. Retry requires the
+shell's native confirmation, re-signs fresh, and refuses when
+the active network or wallet differs from queue time (a
+devnet-queued deploy cannot land on mainnet after a toggle
+flip). Panel shows status/attempts/error/result with Retry,
+Remove and Clear-sent; tab badge counts waiting entries.
+Queue load is idempotent and awaited by every mutation, so a
+late load cannot overwrite entries added meanwhile.
+Verified locally: Studio analyze clean, Studio tests 10/10
+(new tx_queue_test.dart 6/6: disk round-trip/restart, corrupt
+file, no-key-material fields, trim cap, queueDeploy capture +
+persistence, clear-sent). NOT verified: on-device retry against
+a live node (rides Abdurahman's Studio install).

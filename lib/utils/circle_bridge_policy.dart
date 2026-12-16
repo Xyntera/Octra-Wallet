@@ -432,6 +432,42 @@ const circleBridgeWriteMethods = <String>{
   'wallet.send',
 };
 
+/// Bridge reads answered without any consent grant (webcli's
+/// ensureBridgeGrant returns early for these): the page's own
+/// context and its own assets.
+const circleBridgeGrantFreeMethods = <String>{
+  'circle.context',
+  'circle.asset',
+};
+
+/// Bridge reads answered by the browser itself (not the runtime
+/// spec table), each behind its consent scope from
+/// [circleBridgeReadScopeOf].
+const circleBridgeLocalReadMethods = <String>{
+  'circle.info',
+  'program.info',
+  'program.view',
+  'program.storage',
+  'wallet.info',
+  'wallet.address',
+  'wallet.balance',
+  'wallet.keys',
+  'object.list.read',
+  'object.refs.read',
+};
+
+/// Every bridge method this build answers: grant-free reads +
+/// consent reads (local + runtime spec table) + per-call-confirmed
+/// writes. Kept as data so status surfaces (agent bridge_status,
+/// docs) report the real surface and tests can prove it stays
+/// disjoint from [circleBridgeDeferredMethods].
+Set<String> get circleBridgeAnsweredMethods => {
+      ...circleBridgeGrantFreeMethods,
+      ...circleBridgeLocalReadMethods,
+      ...circleBridgeReadSpecs.keys,
+      ...circleBridgeWriteMethods,
+    };
+
 /// True when [method] must go through per-call native confirmation
 /// and must never be answered from a cached read grant.
 bool circleBridgeConfirmationRequired(String method) =>

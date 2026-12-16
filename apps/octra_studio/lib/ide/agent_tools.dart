@@ -4,9 +4,13 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'package:ouqro_wallet/rpc.dart';
+import 'package:ouqro_wallet/utils/circle_bridge_policy.dart';
 import 'package:ouqro_wallet/wallet.dart';
 
+import 'fhe_inspect.dart';
+import 'ide_settings.dart';
 import 'ide_state.dart';
+import 'tx_queue.dart';
 
 /// The agentic layer of OctraStudio — exactly how agent tools
 /// work in tools like Claude Code:
@@ -57,12 +61,22 @@ class AgentEngine extends ChangeNotifier {
   final IdeController ide;
   final WalletController Function() ctrlOf;
 
+  /// Workbench preferences + the shell's apply/persist callback,
+  /// for settings_get / settings_set. Null in contexts without a
+  /// shell (tests); the tools then report unavailable.
+  final IdeSettings? settings;
+  final void Function()? onSettingsChanged;
+
   TrustMode trustMode = TrustMode.askSigning;
   final List<AgentApproval> pending = [];
   int _seq = 0;
   List<Map<String, dynamic>> _lastClaims = const [];
 
-  AgentEngine({required this.ide, required this.ctrlOf});
+  AgentEngine(
+      {required this.ide,
+      required this.ctrlOf,
+      this.settings,
+      this.onSettingsChanged});
 
   WalletController get _ctrl => ctrlOf();
 
@@ -108,8 +122,7 @@ class AgentEngine extends ChangeNotifier {
     }
   }
 
-  void resolveApproval(AgentApproval approval, bool ok) =>
-      approval.resolve(ok);
+  void resolveApproval(AgentApproval approval, bool ok) => approval.resolve(ok);
 
   void setTrustMode(TrustMode mode) {
     trustMode = mode;
@@ -141,6 +154,13 @@ class AgentEngine extends ChangeNotifier {
         'Publish ${(a['files'] as Map?)?.length ?? 0} sealed file(s) to circle ${s(a['circle_id'])} (uses the passphrase given)',
       'circle_program_call' =>
         'Call ${s(a['method'])} on circle ${s(a['circle_id'])} (a signed transaction)',
+      'tx_queue_retry' => 'Retry saved transaction ${s(a['id'])} '
+          '(re-signs and broadcasts the queued deploy)',
+      'tx_queue_remove' =>
+        'Remove saved transaction ${s(a['id'])} from the queue',
+      'tx_queue_clear_sent' => 'Clear sent entries from the transaction queue',
+      'settings_set' => 'Change studio settings: '
+          '${a.entries.map((e) => '${e.key}=${e.value}').join(', ')}',
       _ => name,
     };
   }
@@ -225,8 +245,13 @@ class AgentEngine extends ChangeNotifier {
     AgentToolDef(
       'project_write_file',
       'Create or replace a project file with the given complete content, and open it.',
-      _obj({'path': _str('File path, e.g. main.aml'), 'content': _str('Complete file content')},
-          ['path', 'content']),
+      _obj({
+        'path': _str('File path, e.g. main.aml'),
+        'content': _str('Complete file content')
+      }, [
+        'path',
+        'content'
+      ]),
       AgentPermission.auto,
       (a) async {
         ide.applyAiFile(a['path'].toString(), a['content'].toString());
@@ -363,13 +388,22 @@ class AgentEngine extends ChangeNotifier {
     ),
     AgentToolDef(
       'open_view',
-      'Open a studio view: welcome, circle-studio, circle-manager, dev-tools, chain-tools, privacy, docs, ai, wallet.',
+      'Open a studio view: welcome, circle-studio, circle-manager, dev-tools, chain-tools, privacy, docs, ai, wallet, settings, fhe-playground.',
       _obj({'view': _str('View id')}, ['view']),
       AgentPermission.auto,
       (a) async {
         const known = {
-          'welcome', 'circle-studio', 'circle-manager', 'dev-tools',
-          'chain-tools', 'privacy', 'docs', 'ai', 'wallet',
+          'welcome',
+          'circle-studio',
+          'circle-manager',
+          'dev-tools',
+          'chain-tools',
+          'privacy',
+          'docs',
+          'ai',
+          'wallet',
+          'settings',
+          'fhe-playground',
         };
         final v = a['view'].toString();
         if (!known.contains(v)) return 'error: unknown view "$v"';
@@ -384,7 +418,10 @@ class AgentEngine extends ChangeNotifier {
         'to': _str('Recipient Octra address'),
         'amount': _num('Amount in OCT'),
         'message': _str('Optional message'),
-      }, ['to', 'amount']),
+      }, [
+        'to',
+        'amount'
+      ]),
       AgentPermission.ask,
       (a) async {
         final res = await _ctrl.sendTransaction(a['to'].toString(),
@@ -398,7 +435,10 @@ class AgentEngine extends ChangeNotifier {
       _obj({
         'eth_recipient': _str('Ethereum address 0x…'),
         'amount': _str('Amount in OCT, as text'),
-      }, ['eth_recipient', 'amount']),
+      }, [
+        'eth_recipient',
+        'amount'
+      ]),
       AgentPermission.ask,
       (a) async {
         final res = await _ctrl.bridgeLockToEth(
@@ -414,15 +454,20 @@ class AgentEngine extends ChangeNotifier {
       _obj({
         'octra_recipient': _str('Octra address that receives the unlocked OCT'),
         'amount': _str('Amount in wOCT, as text'),
-      }, ['octra_recipient', 'amount']),
+      }, [
+        'octra_recipient',
+        'amount'
+      ]),
       AgentPermission.auto,
       (a) async => jsonEncode({
         'approve_to': kBridgeWoctAddress,
-        'approve_calldata': _ctrl.bridgeBackApproveCalldata(a['amount'].toString()),
+        'approve_calldata':
+            _ctrl.bridgeBackApproveCalldata(a['amount'].toString()),
         'burn_to': kBridgeEthContract,
         'burn_calldata': _ctrl.bridgeBackBurnCalldata(
             a['octra_recipient'].toString(), a['amount'].toString()),
-        'note': 'The user sends both transactions from their Ethereum wallet, then bridge_back_record tracks the unlock.',
+        'note':
+            'The user sends both transactions from their Ethereum wallet, then bridge_back_record tracks the unlock.',
       }),
     ),
     AgentToolDef(
@@ -432,7 +477,11 @@ class AgentEngine extends ChangeNotifier {
         'burn_tx_hash': _str('Ethereum tx hash 0x…'),
         'recipient': _str('Octra recipient'),
         'amount': _str('Amount in wOCT, as text'),
-      }, ['burn_tx_hash', 'recipient', 'amount']),
+      }, [
+        'burn_tx_hash',
+        'recipient',
+        'amount'
+      ]),
       AgentPermission.auto,
       (a) async {
         final err = await _ctrl.bridgeBackRecord(
@@ -449,7 +498,10 @@ class AgentEngine extends ChangeNotifier {
       _obj({
         'direction': _str('oct_to_token or token_to_oct'),
         'amount': _str('Amount as text'),
-      }, ['direction', 'amount']),
+      }, [
+        'direction',
+        'amount'
+      ]),
       AgentPermission.ask,
       (a) async {
         final res = a['direction'].toString() == 'token_to_oct'
@@ -490,7 +542,8 @@ class AgentEngine extends ChangeNotifier {
               {
                 'id': c['id'],
                 'amount_oct':
-                    (int.tryParse(c['amount_raw']?.toString() ?? '0') ?? 0) / 1000000,
+                    (int.tryParse(c['amount_raw']?.toString() ?? '0') ?? 0) /
+                        1000000,
               },
           ],
         });
@@ -569,8 +622,8 @@ class AgentEngine extends ChangeNotifier {
       'Dry-run a publish: per-file fees and chunking for a map of path → text content, plus the total. Nothing is signed.',
       _obj({'files': _map('Map of path → text content')}, ['files']),
       AgentPermission.auto,
-      (a) async =>
-          jsonEncode(_publishPlan((a['files'] as Map).cast<dynamic, dynamic>())),
+      (a) async => jsonEncode(
+          _publishPlan((a['files'] as Map).cast<dynamic, dynamic>())),
     ),
     AgentToolDef(
       'circle_publish',
@@ -578,7 +631,10 @@ class AgentEngine extends ChangeNotifier {
       _obj({
         'circle_id': _str('Circle id (oct…)'),
         'files': _map('Map of path → text content'),
-      }, ['circle_id', 'files']),
+      }, [
+        'circle_id',
+        'files'
+      ]),
       AgentPermission.ask,
       (a) async {
         final id = a['circle_id'].toString();
@@ -604,7 +660,11 @@ class AgentEngine extends ChangeNotifier {
         'circle_id': _str('Circle id (oct…)'),
         'files': _map('Map of path → text content'),
         'passphrase': _str('Sealing passphrase'),
-      }, ['circle_id', 'files', 'passphrase']),
+      }, [
+        'circle_id',
+        'files',
+        'passphrase'
+      ]),
       AgentPermission.ask,
       (a) async {
         final id = a['circle_id'].toString();
@@ -631,7 +691,10 @@ class AgentEngine extends ChangeNotifier {
         'circle_id': _str('Circle id (oct…)'),
         'method': _str('Method name'),
         'params_json': _str('Params as a JSON string, e.g. "[]"'),
-      }, ['circle_id', 'method']),
+      }, [
+        'circle_id',
+        'method'
+      ]),
       AgentPermission.auto,
       (a) async {
         final r = await _ctrl.viewCircleProgram(
@@ -651,7 +714,11 @@ class AgentEngine extends ChangeNotifier {
         'method': _str('Method name'),
         'params': _arr('JSON params array'),
         'amount_raw': _str('Optional amount in raw units (default 0)'),
-      }, ['circle_id', 'method', 'params']),
+      }, [
+        'circle_id',
+        'method',
+        'params'
+      ]),
       AgentPermission.ask,
       (a) async {
         final res = await _ctrl.callCircleProgram(
@@ -661,6 +728,297 @@ class AgentEngine extends ChangeNotifier {
           amountRaw: a['amount_raw']?.toString() ?? '0',
         );
         return _res(res, 'circle call submitted');
+      },
+    ),
+    AgentToolDef(
+      'tx_queue_list',
+      'List the saved transaction queue: queued/failed/sent deploy intents that survive restarts (public material only — retry re-signs fresh).',
+      _obj({}),
+      AgentPermission.auto,
+      (_) async {
+        await ide.loadTxQueue();
+        return jsonEncode({
+          'waiting':
+              ide.txQueue.where((e) => e.status != SavedTxStatus.sent).length,
+          'entries': [
+            for (final e in ide.txQueue)
+              {
+                'id': e.id,
+                'kind': e.kind,
+                'label': e.label,
+                'status': e.status.name,
+                'network': e.network,
+                'wallet': e.walletAddress,
+                'attempts': e.attempts,
+                'project': e.payload['project'],
+                'fee_ou': e.payload['feeOu'],
+                'last_error': e.lastError,
+                'result_address': e.resultAddress,
+                'created_at': e.createdAt.toIso8601String(),
+              },
+          ],
+        });
+      },
+    ),
+    AgentToolDef(
+      'tx_queue_retry',
+      'Retry a saved transaction by id: re-signs fresh and broadcasts. Refuses when the active network or wallet differs from queue time. Approval-gated.',
+      _obj({'id': _str('Queue entry id from tx_queue_list')}, ['id']),
+      AgentPermission.ask,
+      (a) async {
+        await ide.loadTxQueue();
+        final entry =
+            ide.txQueue.where((e) => e.id == a['id'].toString()).firstOrNull;
+        if (entry == null) {
+          return 'error: no queue entry with that id — run tx_queue_list first';
+        }
+        if (!entry.retryable) return 'error: entry already sent';
+        if (ide.deploying) return 'error: a deploy is already in progress';
+        await ide.retryQueuedTx(_ctrl, entry);
+        return switch (entry.status) {
+          SavedTxStatus.sent =>
+            'deployed at ${entry.resultAddress} (attempt ${entry.attempts})',
+          SavedTxStatus.failed => 'error: retry failed — ${entry.lastError}',
+          SavedTxStatus.queued => 'error: retry refused — ${entry.lastError}',
+        };
+      },
+    ),
+    AgentToolDef(
+      'tx_queue_remove',
+      'Remove one saved transaction from the queue by id (does not affect anything on-chain). Approval-gated.',
+      _obj({'id': _str('Queue entry id from tx_queue_list')}, ['id']),
+      AgentPermission.ask,
+      (a) async {
+        await ide.loadTxQueue();
+        final id = a['id'].toString();
+        if (!ide.txQueue.any((e) => e.id == id)) {
+          return 'error: no queue entry with that id — run tx_queue_list first';
+        }
+        await ide.removeQueuedTx(id);
+        return 'removed $id from the queue';
+      },
+    ),
+    AgentToolDef(
+      'tx_queue_clear_sent',
+      'Clear all sent entries from the saved transaction queue. Approval-gated.',
+      _obj({}),
+      AgentPermission.ask,
+      (_) async {
+        await ide.loadTxQueue();
+        final sent =
+            ide.txQueue.where((e) => e.status == SavedTxStatus.sent).length;
+        await ide.clearSentTxs();
+        return 'cleared $sent sent entr${sent == 1 ? 'y' : 'ies'}';
+      },
+    ),
+    AgentToolDef(
+      'diagnostics_status',
+      'Live compile diagnostics for the open project: current AML problems with locations, plus whether diagnostics are running, offline (node unreachable) or stale.',
+      _obj({}),
+      AgentPermission.auto,
+      (_) async => jsonEncode({
+        'running': ide.diagnosticsRunning,
+        'offline': ide.diagnosticsOffline,
+        'stale': ide.diagnosticsStale,
+        'problem_count': ide.problemCount,
+        'diagnostics': [
+          for (final d in ide.diagnostics)
+            {
+              'message': d.message,
+              'file': d.file,
+              'line': d.line,
+              'column': d.column,
+            },
+        ],
+        'compile_problems': ide.problems,
+      }),
+    ),
+    AgentToolDef(
+      'fhe_inspect',
+      'Read-only PVAC/FHE inspection (same data as the FHE Playground): wallet profile vs node runtime, an account\'s key/cipher class, key_switch admission, registered PVAC key and encrypted-cipher presence, live encrypt/decrypt/key_switch fees. Nothing signs; the cipher is never decrypted.',
+      _obj({
+        'address': _str('Account to inspect (default: active wallet)'),
+      }),
+      AgentPermission.auto,
+      (a) async {
+        Map<String, dynamic>? status;
+        Map<String, dynamic>? runtime;
+        try {
+          status = await _ctrl.nodeStatus();
+        } catch (_) {}
+        try {
+          final res = await _ctrl.rpc.rpcCall('octra_runtimeVersion', []);
+          final result = _ctrl.rpc.rpcResult(res);
+          if (_ctrl.rpc.rpcError(res) == null && result is Map) {
+            runtime = Map<String, dynamic>.from(result);
+          }
+        } catch (_) {}
+        final fees = <String, String>{};
+        for (final op in ['encrypt', 'decrypt', 'key_switch']) {
+          try {
+            fees[op] = feeLabel(await _ctrl.recommendedFee(op));
+          } catch (_) {
+            fees[op] = 'not reported';
+          }
+        }
+        final address = (a['address']?.toString().trim().isNotEmpty ?? false)
+            ? a['address'].toString().trim()
+            : (_ctrl.currentWallet?.address ?? '');
+        final account = <Map<String, String>>[];
+        if (address.isNotEmpty) {
+          account.add({'label': 'Address', 'value': address});
+          try {
+            final bn = await _ctrl.rpc.getBalanceAndNonce(address);
+            account.add(
+                {'label': 'Public balance', 'value': '${bn['balance']} OCT'});
+            account.add({'label': 'Nonce', 'value': '${bn['nonce']}'});
+          } catch (e) {
+            account
+                .add({'label': 'Public balance', 'value': 'unavailable ($e)'});
+          }
+          try {
+            for (final (label, value)
+                in migrationRows(await _ctrl.pvacMigrationStatus(address))) {
+              account.add({'label': label, 'value': value});
+            }
+          } catch (e) {
+            account.add(
+                {'label': 'Migration status', 'value': 'unavailable ($e)'});
+          }
+          try {
+            for (final (label, value)
+                in pubkeyRows(await _ctrl.rpc.getPvacPubkeyRpc(address))) {
+              account.add({'label': label, 'value': value});
+            }
+          } catch (e) {
+            account
+                .add({'label': 'PVAC public key', 'value': 'unavailable ($e)'});
+          }
+          try {
+            for (final (label, value)
+                in cipherRows(await _ctrl.rpc.getEncryptedCipherRpc(address))) {
+              account.add({'label': label, 'value': value});
+            }
+          } catch (e) {
+            account.add(
+                {'label': 'Encrypted cipher', 'value': 'unavailable ($e)'});
+          }
+        }
+        return jsonEncode({
+          'network': _ctrl.activeNetworkLabelSync,
+          'node': [
+            for (final (label, value) in nodeRows(
+                status: status,
+                runtime: runtime,
+                walletProfile: _ctrl.activePvacProfile))
+              {'label': label, 'value': value},
+          ],
+          'account': account,
+          'fees': fees,
+        });
+      },
+    ),
+    AgentToolDef(
+      'bridge_status',
+      'Circle bridge surface this build answers to circle pages: grant-free reads, consent reads with their scopes, per-call-confirmed signed writes, and the deferred methods. Read grants themselves live in the circle browser session (per circle + scope + wallet, 5-minute expiry) and are not exposed here.',
+      _obj({}),
+      AgentPermission.auto,
+      (_) async {
+        final consentReads = <String, String?>{
+          for (final m in circleBridgeLocalReadMethods)
+            m: circleBridgeReadScopeOf(m),
+          for (final e in circleBridgeReadSpecs.entries) e.key: e.value.scope,
+        };
+        return jsonEncode({
+          'answered_count': circleBridgeAnsweredMethods.length,
+          'grant_free_reads': circleBridgeGrantFreeMethods.toList()..sort(),
+          'consent_reads': consentReads,
+          'confirmed_writes': circleBridgeWriteMethods.toList()..sort(),
+          'deferred_count': circleBridgeDeferredMethods.length,
+          'deferred': circleBridgeDeferredMethods.toList()..sort(),
+          'grant_model':
+              'Reads need a per-circle consent grant (scope + active wallet, expires after 5 minutes). Signed writes are never grant-cached: each one needs its own native confirmation showing the exact values signed. Watch-only wallets cannot write.',
+        });
+      },
+    ),
+    AgentToolDef(
+      'settings_get',
+      'Current studio workbench settings: theme (dark/navy/light), editor font size, tab size, word wrap, auto-save.',
+      _obj({}),
+      AgentPermission.auto,
+      (_) async {
+        final s = settings;
+        if (s == null) return 'error: settings unavailable in this context';
+        return jsonEncode(s.toJson());
+      },
+    ),
+    AgentToolDef(
+      'settings_set',
+      'Change studio workbench settings (any subset): theme dark/navy/light, editor_font_size 10–22, tab_size 2/4/8, word_wrap, auto_save. Persists like the Settings tab. Approval-gated: these are the user\'s persistent preferences.',
+      _obj({
+        'theme': _str('dark, navy or light'),
+        'editor_font_size': _num('Editor font size, 10–22'),
+        'tab_size': _num('Spaces per tab: 2, 4 or 8'),
+        'word_wrap': _bool('Wrap long editor lines'),
+        'auto_save': _bool('Auto-save the project after edits'),
+      }),
+      AgentPermission.ask,
+      (a) async {
+        final s = settings;
+        if (s == null) return 'error: settings unavailable in this context';
+        // Validate everything before mutating anything, so a
+        // rejected call never half-applies.
+        final applied = <String, dynamic>{};
+        if (a['theme'] != null) {
+          final theme = a['theme'].toString();
+          if (!['dark', 'navy', 'light'].contains(theme)) {
+            return 'error: theme must be dark, navy or light';
+          }
+          applied['theme'] = theme;
+        }
+        if (a['editor_font_size'] != null) {
+          final font = (a['editor_font_size'] as num?)?.toDouble();
+          if (font == null || font < 10 || font > 22) {
+            return 'error: editor_font_size must be between 10 and 22';
+          }
+          applied['editorFontSize'] = font;
+        }
+        if (a['tab_size'] != null) {
+          final tab = (a['tab_size'] as num?)?.toInt();
+          if (tab == null || ![2, 4, 8].contains(tab)) {
+            return 'error: tab_size must be 2, 4 or 8';
+          }
+          applied['tabSize'] = tab;
+        }
+        if (a['word_wrap'] != null) {
+          if (a['word_wrap'] is! bool) {
+            return 'error: word_wrap must be true or false';
+          }
+          applied['wordWrap'] = a['word_wrap'];
+        }
+        if (a['auto_save'] != null) {
+          if (a['auto_save'] is! bool) {
+            return 'error: auto_save must be true or false';
+          }
+          applied['autoSave'] = a['auto_save'];
+        }
+        if (applied.isEmpty) {
+          return 'error: no settings given — pass at least one of theme, editor_font_size, tab_size, word_wrap, auto_save';
+        }
+        if (applied['theme'] != null) s.theme = applied['theme'] as String;
+        if (applied['editorFontSize'] != null) {
+          s.editorFontSize = applied['editorFontSize'] as double;
+        }
+        if (applied['tabSize'] != null) s.tabSize = applied['tabSize'] as int;
+        if (applied['wordWrap'] != null) {
+          s.wordWrap = applied['wordWrap'] as bool;
+        }
+        if (applied['autoSave'] != null) {
+          s.autoSave = applied['autoSave'] as bool;
+        }
+        onSettingsChanged?.call();
+        ide.log('AI', 'Settings changed: $applied');
+        return jsonEncode({'applied': applied, 'settings': s.toJson()});
       },
     ),
   ];

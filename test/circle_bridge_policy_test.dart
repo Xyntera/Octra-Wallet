@@ -124,12 +124,9 @@ void main() {
   });
 
   group('circle bridge signed writes', () {
-    const active =
-        'octB596DsJ5aBeKiQ3jmWKhq3pVqULc7jgVWfsEG76uPQLJ';
-    const created =
-        'octBtEb5kVCcLwTvsd234XuBxy7MKoxzhUfWCzVr615Qrh9';
-    const other =
-        'oct3K5KsomirPMaPrGZC2dRv7ZvirdAm6WV7DybuH3gePYe';
+    const active = 'octB596DsJ5aBeKiQ3jmWKhq3pVqULc7jgVWfsEG76uPQLJ';
+    const created = 'octBtEb5kVCcLwTvsd234XuBxy7MKoxzhUfWCzVr615Qrh9';
+    const other = 'oct3K5KsomirPMaPrGZC2dRv7ZvirdAm6WV7DybuH3gePYe';
 
     test('write methods need confirmation and hold no read scope', () {
       for (final method in [
@@ -208,8 +205,7 @@ void main() {
           payload: payload(other),
           maxBytes: 33554432,
         ),
-        throwsA(predicate(
-            (e) => e.toString().contains('target denied'))),
+        throwsA(predicate((e) => e.toString().contains('target denied'))),
       );
       // address override is rejected outright.
       expect(
@@ -248,8 +244,7 @@ void main() {
       bad({...base(), 'path': '/.octra/chunks/x/0000'}, 'path reserved');
       bad({...base(), 'content_type': 'text/html\nInjected: 1'},
           'content type invalid');
-      bad({...base(), 'content_type': 'not-a-mime'},
-          'content type invalid');
+      bad({...base(), 'content_type': 'not-a-mime'}, 'content type invalid');
       bad({...base(), 'encoding': 'gzip'}, 'encoding must be identity');
       bad({...base(), 'body_b64': '!!!'}, 'body invalid');
       bad({...base(), 'body_b64': ''}, 'body invalid');
@@ -292,12 +287,12 @@ void main() {
     test('deploy profile validation', () {
       expect(prepareBridgeDeploy({}).profile, 'public');
       expect(prepareBridgeDeploy({'profile': 'sealed'}).sealed, isTrue);
-      expect(() => prepareBridgeDeploy({'profile': 'scoped'}),
-          throwsStateError);
+      expect(
+          () => prepareBridgeDeploy({'profile': 'scoped'}), throwsStateError);
       expect(
           () => prepareBridgeDeploy({'circle_id': active}),
-          throwsA(predicate((e) =>
-              e.toString().contains('bridge target override denied'))));
+          throwsA(predicate(
+              (e) => e.toString().contains('bridge target override denied'))));
     });
 
     test('wallet.send exact amount parsing, no double drift', () {
@@ -316,25 +311,20 @@ void main() {
       expect(() => bridgeCallAmountRaw('1.0000001'), throwsStateError);
       expect(() => bridgeCallAmountRaw('-1'), throwsStateError);
       expect(() => bridgeCallAmountRaw('1e3'), throwsStateError);
-      expect(
-          () => prepareBridgeWalletSend({'to': other, 'amount': '0'}),
+      expect(() => prepareBridgeWalletSend({'to': other, 'amount': '0'}),
           throwsStateError);
-      expect(
-          () => prepareBridgeWalletSend(
-              {'to': 'octShort', 'amount': '1'}),
+      expect(() => prepareBridgeWalletSend({'to': 'octShort', 'amount': '1'}),
           throwsStateError);
       expect(
           () => prepareBridgeWalletSend(
               {'to': other, 'amount': '1', 'message': 'hi'}),
-          throwsA(predicate((e) => e
-              .toString()
-              .contains('wallet.send message is not supported'))));
+          throwsA(predicate((e) =>
+              e.toString().contains('wallet.send message is not supported'))));
     });
 
     test('page-chosen fee bounds and 5x warning', () {
       expect(circleBridgeFeeOu({}, referenceFeeOu: 1000).feeOu, 1000);
-      final chosen =
-          circleBridgeFeeOu({'ou': '6000'}, referenceFeeOu: 1000);
+      final chosen = circleBridgeFeeOu({'ou': '6000'}, referenceFeeOu: 1000);
       expect(chosen.feeOu, 6000);
       expect(chosen.exceedsReference, isTrue);
       expect(
@@ -343,12 +333,9 @@ void main() {
           isFalse);
       expect(() => circleBridgeFeeOu({'ou': '0'}, referenceFeeOu: 1000),
           throwsStateError);
-      expect(
-          () => circleBridgeFeeOu({'ou': '10000001'},
-              referenceFeeOu: 1000),
+      expect(() => circleBridgeFeeOu({'ou': '10000001'}, referenceFeeOu: 1000),
           throwsStateError);
-      expect(
-          () => circleBridgeFeeOu({'ou': '1.5'}, referenceFeeOu: 1000),
+      expect(() => circleBridgeFeeOu({'ou': '1.5'}, referenceFeeOu: 1000),
           throwsStateError);
     });
 
@@ -375,6 +362,22 @@ void main() {
       expect(bridgeOctText(BigInt.from(200000)), '0.2');
       expect(bridgeOctText(BigInt.zero), '0');
       expect(bridgeOctText(BigInt.from(1000000)), '1');
+    });
+
+    test('answered surface is 38 and disjoint from deferred', () {
+      expect(circleBridgeAnsweredMethods.length, 38);
+      expect(
+          circleBridgeAnsweredMethods.intersection(circleBridgeDeferredMethods),
+          isEmpty);
+      for (final m in circleBridgeWriteMethods) {
+        expect(circleBridgeReadScopeOf(m), isNull, reason: m);
+      }
+      for (final m in circleBridgeGrantFreeMethods) {
+        expect(circleBridgeReadScopeOf(m), isNull, reason: m);
+      }
+      for (final m in circleBridgeLocalReadMethods) {
+        expect(circleBridgeReadScopeOf(m), isNotNull, reason: m);
+      }
     });
   });
 }

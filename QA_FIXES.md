@@ -1323,3 +1323,49 @@ confirmation text carries every signed value), Studio tests
 45/45. NOT verified: live node writes through the bridge (no
 circle exercising them yet; devnet spend needs Abdurahman's
 go), on-device confirmation dialogs.
+
+## 37. OctraStudio agent + docs sync with today's surfaces (2026-12-16)
+
+Wave 4: the agent layer and in-app docs predated everything
+shipped today (§30–§36). Agent tools 31 → 40. New AUTO (reads):
+tx_queue_list (entries without payload material — no bytecode
+crosses to the agent), diagnostics_status (diagnostics +
+running/offline/stale), fhe_inspect (the FHE Playground's
+read-only data: wallet profile vs node runtime, account
+key/cipher class, key_switch admission, PVAC key + cipher
+presence, live fees; cipher never decrypted), bridge_status
+(answered surface from the policy table: grant-free reads,
+consent reads + scopes, confirmed writes, deferred set; live
+grants stay in the circle-browser session and are not exposed),
+settings_get. New ASK: tx_queue_retry (re-signs fresh; network/
+wallet mismatch refusal in retryQueuedTx still applies after
+approval), tx_queue_remove, tx_queue_clear_sent, settings_set
+(persistent user preferences incl. auto-save, so it asks;
+validates everything before mutating anything — a rejected call
+never half-applies; persists through the shell's apply path).
+open_view now knows settings + fhe-playground. Denial shape
+unchanged ("denied… Do not retry it unchanged"). The answered
+bridge surface is now data in lib/utils/circle_bridge_policy.dart
+(circleBridgeGrantFreeMethods / circleBridgeLocalReadMethods /
+circleBridgeAnsweredMethods) so status surfaces cannot drift
+from the dispatcher; tests pin 38 answered, disjoint from the
+40 deferred, writes + grant-free holding no read scope.
+In-app Docs 8 → 9 pages: new Workbench page (split editors,
+live diagnostics, settings/themes/keybindings, saved tx queue);
+Circles page now documents the 38-method bridge in plain
+language (consent reads, per-call write confirmation, watch-only
+refusal, deferred set); Privacy page gains the FHE Playground
+and drops the stale "~1 OCT" fee claim for live-fee wording;
+AML page points at live diagnostics; AI page + Agent guide
+updated to 40 tools with AUTO/ASK lists and new example prompts;
+shortcuts gain Ctrl+\ and Ctrl+1/Ctrl+2; Getting started drops
+the stale "private transfers active on devnet" claim.
+Verified locally: wallet analyze clean, Studio analyze clean,
+wallet tests 76/76 (policy 18/18), Studio tests 54/54 (new
+agent_tools_test.dart 9/9: catalog/classification, queue
+list/retry-refusal/remove/clear + persistence, denial shape,
+diagnostics, bridge status, settings validate-before-apply,
+open_view). NOT verified: fhe_inspect against a live node
+(read paths mirror the FHE Playground tab), on-device approval
+cards for the new ASK tools and docs rendering (rides
+Abdurahman's Studio install).

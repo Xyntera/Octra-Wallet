@@ -43,9 +43,7 @@
       "cipher_version": 3,
       "encrypt_balance_cipher_sha256": "ac3e8bbf6af2deada06e5d39caf339766d0c0df22b072e4973b4b8873ab6a41e",
       "pubkey_len": 3074426,
-      "pubkey_sha256": "87ab83b3a63846db47f70d7a37cd28009a2d9945977dfa5fd7ae99b661e7eaf1",
-      "view_private_key_b64": "OJTupJxYCu+BaTV2K+BJVZ1tFEDe3hLmoSXxhB//jm8=",
-      "view_public_key_b64": "RwHQhIhFH1RaQJ+1iuPlhYHKQKw/fxFGmM1x3qxzygE="
+      "pubkey_sha256": "87ab83b3a63846db47f70d7a37cd28009a2d9945977dfa5fd7ae99b661e7eaf1"
     },
     "legacy": {
       "aes_kat_hex": "38ef214f42fc92da82c20dc20374ad63",
@@ -55,9 +53,7 @@
       "cipher_version": 2,
       "encrypt_balance_cipher_sha256": "edbad038bd7372ec8d955e3e3c95a090762150fc872abb40eefcda34a56315fd",
       "pubkey_len": 3069697,
-      "pubkey_sha256": "95f9e13083de12050b231f27cb6400785f944813764843725be73aff8ea301e2",
-      "view_private_key_b64": "OJTupJxYCu+BaTV2K+BJVZ1tFEDe3hLmoSXxhB//jm8=",
-      "view_public_key_b64": "RwHQhIhFH1RaQJ+1iuPlhYHKQKw/fxFGmM1x3qxzygE="
+      "pubkey_sha256": "95f9e13083de12050b231f27cb6400785f944813764843725be73aff8ea301e2"
     }
   },
   "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",

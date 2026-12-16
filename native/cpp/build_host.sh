@@ -11,14 +11,6 @@ mkdir -p "$OUT_DIR"
 # Extended profile stack (symbol-renamed; see ext_defs.sh).
 source "$SCRIPT_DIR/ext_defs.sh"
 
-gcc -O2 -fPIC \
-  -c "$WEBCLI_DIR/lib/tweetnacl.c" \
-  -o "$OUT_DIR/tweetnacl.o"
-
-gcc -O2 -fPIC \
-  -c "$WEBCLI_DIR/lib/randombytes.c" \
-  -o "$OUT_DIR/randombytes.o"
-
 g++ -std=c++17 -O2 -march=native -fPIC -pthread \
   -c "$SCRIPT_DIR/octra_core.cpp" \
   -I"$WEBCLI_DIR" -I"$WEBCLI_DIR/lib" -I"$WEBCLI_DIR/pvac" -I"$WEBCLI_DIR/pvac/include" \
@@ -44,13 +36,10 @@ g++ -std=c++17 -O2 -march=native -fPIC -pthread -shared \
   "$OUT_DIR/pvac_c_api.o" \
   "$OUT_DIR/octra_core_ext.o" \
   "$OUT_DIR/pvac_c_api_ext.o" \
-  "$OUT_DIR/tweetnacl.o" \
-  "$OUT_DIR/randombytes.o" \
   -I"$WEBCLI_DIR" \
   -I"$WEBCLI_DIR/lib" \
   -I"$WEBCLI_DIR/pvac" \
   -I"$WEBCLI_DIR/pvac/include" \
-  -lcrypto \
   -o "$OUT_DIR/liboctra_core.so"
 
 echo "$OUT_DIR/liboctra_core.so"

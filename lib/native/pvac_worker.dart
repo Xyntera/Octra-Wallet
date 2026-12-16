@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../utils/stealth.dart';
 import 'octra_core_bridge.dart';
 
 class PvacWorker {
@@ -48,13 +49,20 @@ class PvacWorker {
     }, timeout: const Duration(seconds: 240));
   }
 
+  /// Stealth view keypair via the Rust/Dart glue layer (PVAC
+  /// glue plan item 2) — no longer a C++ op, so it does not
+  /// queue behind PVAC proofs. Same result shape as before.
   Future<Map<String, dynamic>> deriveViewKeypair({
     required String privateKeyBase64,
-  }) {
-    return _enqueue({
-      'op': 'derive_view_keypair',
-      'private_key_b64': privateKeyBase64,
-    }, timeout: const Duration(seconds: 45));
+  }) async {
+    final seed = _seedBytes(privateKeyBase64);
+    final (viewSk, viewPk) = await stealthViewKeypair(seed);
+    return {
+      'ok': true,
+      'operation': 'derive_view_keypair',
+      'view_private_key_b64': base64Encode(viewSk),
+      'view_public_key_b64': base64Encode(viewPk),
+    };
   }
 
   Future<Map<String, dynamic>> fheDecrypt({
@@ -106,31 +114,84 @@ class PvacWorker {
     required int amountRaw,
     required String currentCipher,
     required int currentBalanceRaw,
-  }) {
+  }) async {
+    // Stealth fields (ephemeral key, tag, claim pub, encrypted
+    // amount) are computed by the Rust/Dart glue layer; the C++
+    // core only does the PVAC delta cipher + proofs. A bad
+    // recipient key fails here, before minutes of range proofs.
+    final blinding = _randomBytes(32);
+    final (ephPub, stealthTag, claimPub, encAmount) =
+        await stealthSendFields(
+      ephemeralSk: _randomBytes(32),
+      recipientEdPub: base64Decode(recipientPublicKeyBase64),
+      recipientAddr: recipientAddress,
+      amount: amountRaw,
+      blinding: blinding,
+      nonce: _randomBytes(12),
+    );
     return _enqueue({
       'op': 'stealth_prepare_send',
       'private_key_b64': privateKeyBase64,
-      'recipient_address': recipientAddress,
-      'recipient_public_key_b64': recipientPublicKeyBase64,
       'amount_raw': amountRaw.toString(),
       'current_cipher': currentCipher,
       'current_balance_raw': currentBalanceRaw.toString(),
       'seed_b64': _randomBase64(32),
-      'blinding_b64': _randomBase64(32),
-      'ephemeral_private_key_b64': _randomBase64(32),
+      'blinding_b64': base64Encode(blinding),
+      'eph_pub_b64': base64Encode(ephPub),
+      'stealth_tag_hex': _hex(stealthTag),
+      'claim_pub_hex': _hex(claimPub),
+      'enc_amount_b64': base64Encode(encAmount),
       // Two 64-bit range proofs (run in parallel natively); still minutes on phones.
     }, timeout: const Duration(minutes: 10));
   }
 
+  /// Recipient-side stealth scan via the Rust/Dart glue layer.
+  /// Same claim shape the C++ op returned; untrusted outputs
+  /// that do not match are skipped, never errors.
   Future<Map<String, dynamic>> stealthScanOutputs({
     required String privateKeyBase64,
     required List<dynamic> outputs,
-  }) {
-    return _enqueue({
-      'op': 'stealth_scan_outputs',
-      'private_key_b64': privateKeyBase64,
-      'outputs': outputs,
-    }, timeout: const Duration(minutes: 2));
+  }) async {
+    final (viewSk, viewPk) =
+        await stealthViewKeypair(_seedBytes(privateKeyBase64));
+    final claims = <Map<String, dynamic>>[];
+    for (final output in outputs) {
+      if (output is! Map) continue;
+      try {
+        if ((output['claimed'] as num? ?? 0) != 0) continue;
+        final ephPub = base64Decode(output['eph_pub'].toString());
+        if (ephPub.length != 32) continue;
+        final tag = _unhex(output['stealth_tag']?.toString() ?? '');
+        if (tag == null || tag.length != 16) continue;
+        final encAmount =
+            base64Decode(output['enc_amount']?.toString() ?? '');
+        final scanned = await stealthScanOne(
+          viewSk: viewSk,
+          ephPub: ephPub,
+          stealthTag: tag,
+          encAmount: encAmount,
+        );
+        if (scanned == null) continue;
+        claims.add({
+          'id': output['id'],
+          'amount_raw': scanned.$1.toString(),
+          'epoch': output['epoch_id'],
+          'sender': output['sender_addr']?.toString() ?? '',
+          'tx_hash': output['tx_hash']?.toString() ?? '',
+          'claim_secret': _hex(scanned.$3),
+          'blinding_b64': base64Encode(scanned.$2),
+          'claimed': false,
+        });
+      } catch (_) {
+        continue;
+      }
+    }
+    return {
+      'ok': true,
+      'operation': 'stealth_scan_outputs',
+      'claims': claims,
+      'view_public_key_b64': base64Encode(viewPk),
+    };
   }
 
   Future<Map<String, dynamic>> stealthPrepareClaim({
@@ -259,12 +320,14 @@ class PvacWorker {
     });
   }
 
-  String _randomBase64(int length) {
+  String _randomBase64(int length) => base64Encode(_randomBytes(length));
+
+  Uint8List _randomBytes(int length) {
     final bytes = Uint8List(length);
     for (var i = 0; i < bytes.length; i++) {
       bytes[i] = _random.nextInt(256);
     }
-    return base64Encode(bytes);
+    return bytes;
   }
 }
 
@@ -312,4 +375,28 @@ void _executePvacIsolate(Map<String, dynamic> message) async {
       'stack': stackTrace.toString(),
     });
   }
+}
+
+/// First 32 bytes of the decoded private key (the Ed25519 seed),
+/// matching the old C++ op's `private_key_b64` handling.
+Uint8List _seedBytes(String privateKeyBase64) {
+  final raw = base64Decode(privateKeyBase64);
+  if (raw.length < 32) {
+    throw ArgumentError('private_key_b64 must contain at least 32 bytes');
+  }
+  return Uint8List.fromList(raw.sublist(0, 32));
+}
+
+String _hex(List<int> bytes) =>
+    bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+
+Uint8List? _unhex(String hex) {
+  if (hex.length.isOdd) return null;
+  final out = Uint8List(hex.length ~/ 2);
+  for (var i = 0; i < out.length; i++) {
+    final byte = int.tryParse(hex.substring(i * 2, i * 2 + 2), radix: 16);
+    if (byte == null) return null;
+    out[i] = byte;
+  }
+  return out;
 }

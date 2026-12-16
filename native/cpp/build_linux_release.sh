@@ -13,14 +13,6 @@ mkdir -p "$OUT_DIR"
 # Extended profile stack (symbol-renamed; see ext_defs.sh).
 source "$SCRIPT_DIR/ext_defs.sh"
 
-gcc -O2 -fPIC \
-  -c "$WEBCLI_DIR/lib/tweetnacl.c" \
-  -o "$OUT_DIR/tweetnacl.o"
-
-gcc -O2 -fPIC \
-  -c "$WEBCLI_DIR/lib/randombytes.c" \
-  -o "$OUT_DIR/randombytes.o"
-
 # PVAC requires hardware AES; AES-NI is present on effectively all
 # x86-64 CPUs from the last decade, unlike the rest of -march=native.
 g++ -std=c++17 -O2 -fPIC -pthread -maes \
@@ -48,13 +40,10 @@ g++ -std=c++17 -O2 -fPIC -pthread -maes -shared \
   "$OUT_DIR/pvac_c_api.o" \
   "$OUT_DIR/octra_core_ext.o" \
   "$OUT_DIR/pvac_c_api_ext.o" \
-  "$OUT_DIR/tweetnacl.o" \
-  "$OUT_DIR/randombytes.o" \
   -I"$WEBCLI_DIR" \
   -I"$WEBCLI_DIR/lib" \
   -I"$WEBCLI_DIR/pvac" \
   -I"$WEBCLI_DIR/pvac/include" \
-  -lcrypto \
   -o "$OUT_DIR/liboctra_core.so"
 
 strip --strip-unneeded "$OUT_DIR/liboctra_core.so" 2>/dev/null || true

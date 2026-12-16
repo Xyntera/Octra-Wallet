@@ -39,10 +39,18 @@ Supported `op` values:
 - `fhe_decrypt`
 - `encrypt_balance`
 - `decrypt_balance`
-- `derive_view_keypair`
-- `stealth_prepare_send`
-- `stealth_scan_outputs`
+- `stealth_prepare_send` (stealth fields precomputed by the
+  Rust/Dart glue in `lib/utils/stealth.dart` and passed in:
+  `eph_pub_b64`, `stealth_tag_hex`, `claim_pub_hex`,
+  `enc_amount_b64`)
 - `stealth_prepare_claim`
+
+`derive_view_keypair` and `stealth_scan_outputs` are no longer
+C++ ops: stealth glue (X25519/SHA-256/AES-256-GCM) lives in the
+Rust core + Dart fallback since the PVAC glue plan, which is
+what lets every platform build drop OpenSSL libcrypto and
+TweetNaCl. Byte-compat is pinned by `pvac_vectors.py` (this
+core) and the crate/Dart stealth fixture tests.
 
 `fhe_encrypt`, `encrypt_balance`, and `decrypt_balance` require caller-provided
 secure random values:
@@ -66,13 +74,11 @@ native/cpp/target/local/liboctra_core.so
 
 ## Android Build
 
-Requires Android NDK plus Android OpenSSL/BoringSSL headers and libraries for
-the stealth AES-GCM helpers:
+Requires the Android NDK only (no OpenSSL since the PVAC glue
+plan):
 
 ```bash
 export ANDROID_NDK_HOME=/path/to/android-ndk
-export OPENSSL_ANDROID_INCLUDE=/path/to/openssl/include
-export OPENSSL_ANDROID_LIB_DIR=/path/to/openssl/android/libs
 native/cpp/build_android.sh
 ```
 
@@ -84,17 +90,11 @@ android/app/src/main/jniLibs/armeabi-v7a/liboctra_core.so
 android/app/src/main/jniLibs/x86_64/liboctra_core.so
 ```
 
-`OPENSSL_ANDROID_LIB_DIR` may either point at a directory containing
-ABI-specific subdirectories such as `arm64-v8a/libcrypto.so`, or at a flat
-directory containing the target ABI `libcrypto`.
-
 ## iOS Build
 
-Requires macOS, Xcode, OpenSSL headers, and a matching iOS libcrypto/OpenSSL
-XCFramework linked by the final app target:
+Requires macOS and Xcode (no OpenSSL since the PVAC glue plan):
 
 ```bash
-export OPENSSL_IOS_INCLUDE=/path/to/openssl/include
 native/cpp/build_ios.sh
 ```
 

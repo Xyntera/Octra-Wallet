@@ -13,6 +13,14 @@ def main() -> int:
     lib.octra_core_execute_privacy_operation.restype = ctypes.c_void_p
     lib.octra_core_free_string.argtypes = [ctypes.c_void_p]
 
+    def call_raw(payload):
+        raw = json.dumps(payload).encode()
+        ptr = lib.octra_core_execute_privacy_operation(raw)
+        try:
+            return json.loads(ctypes.string_at(ptr).decode())
+        finally:
+            lib.octra_core_free_string(ptr)
+
     def call(payload):
         raw = json.dumps(payload).encode()
         ptr = lib.octra_core_execute_privacy_operation(raw)
@@ -48,12 +56,17 @@ def main() -> int:
         "register": call({"op": "register_pubkey", "private_key_b64": private_key})["ok"],
         "encrypt": encrypted["ok"],
         "decrypt": decrypted["ok"],
-        "view_keypair": call({"op": "derive_view_keypair", "private_key_b64": private_key})[
-            "ok"
-        ],
-        "stealth_scan": call(
-            {"op": "stealth_scan_outputs", "private_key_b64": private_key, "outputs": []}
-        )["ok"],
+        # derive_view_keypair / stealth_scan_outputs moved to the
+        # Rust/Dart stealth glue (PVAC glue plan item 2); the C++
+        # core must now refuse them rather than half-answer.
+        "stealth_ops_removed": (
+            call_raw({"op": "derive_view_keypair", "private_key_b64": private_key}).get("ok")
+            is False
+            and call_raw(
+                {"op": "stealth_scan_outputs", "private_key_b64": private_key, "outputs": []}
+            ).get("ok")
+            is False
+        ),
     }
     print(json.dumps(result, sort_keys=True))
     return 0

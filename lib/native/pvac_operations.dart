@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../utils/stealth.dart';
 import 'octra_core_bridge.dart';
 
 class PvacOperations {
@@ -75,13 +76,19 @@ class PvacOperations {
     });
   }
 
+  /// Via the Rust/Dart stealth glue (PVAC glue plan item 2);
+  /// same result shape the C++ op returned.
   Future<Map<String, dynamic>> deriveViewKeypair({
     required String privateKeyBase64,
-  }) {
-    return _execute({
-      'op': 'derive_view_keypair',
-      'private_key_b64': privateKeyBase64,
-    });
+  }) async {
+    final (viewSk, viewPk) =
+        await stealthViewKeypair(_seedBytes(privateKeyBase64));
+    return {
+      'ok': true,
+      'operation': 'derive_view_keypair',
+      'view_private_key_b64': base64Encode(viewSk),
+      'view_public_key_b64': base64Encode(viewPk),
+    };
   }
 
   Future<Map<String, dynamic>> stealthPrepareSend({
@@ -91,30 +98,76 @@ class PvacOperations {
     required int amountRaw,
     required String currentCipher,
     required int currentBalanceRaw,
-  }) {
+  }) async {
+    final blinding = _randomBytes(32);
+    final (ephPub, stealthTag, claimPub, encAmount) =
+        await stealthSendFields(
+      ephemeralSk: _randomBytes(32),
+      recipientEdPub: base64Decode(recipientPublicKeyBase64),
+      recipientAddr: recipientAddress,
+      amount: amountRaw,
+      blinding: blinding,
+      nonce: _randomBytes(12),
+    );
     return _execute({
       'op': 'stealth_prepare_send',
       'private_key_b64': privateKeyBase64,
-      'recipient_address': recipientAddress,
-      'recipient_public_key_b64': recipientPublicKeyBase64,
       'amount_raw': amountRaw.toString(),
       'current_cipher': currentCipher,
       'current_balance_raw': currentBalanceRaw.toString(),
       'seed_b64': _randomBase64(32),
-      'blinding_b64': _randomBase64(32),
-      'ephemeral_private_key_b64': _randomBase64(32),
+      'blinding_b64': base64Encode(blinding),
+      'eph_pub_b64': base64Encode(ephPub),
+      'stealth_tag_hex': _hex(stealthTag),
+      'claim_pub_hex': _hex(claimPub),
+      'enc_amount_b64': base64Encode(encAmount),
     });
   }
 
+  /// Via the Rust/Dart stealth glue; same claim shape the C++
+  /// op returned, untrusted non-matching outputs skipped.
   Future<Map<String, dynamic>> stealthScanOutputs({
     required String privateKeyBase64,
     required List<dynamic> outputs,
-  }) {
-    return _execute({
-      'op': 'stealth_scan_outputs',
-      'private_key_b64': privateKeyBase64,
-      'outputs': outputs,
-    });
+  }) async {
+    final (viewSk, viewPk) =
+        await stealthViewKeypair(_seedBytes(privateKeyBase64));
+    final claims = <Map<String, dynamic>>[];
+    for (final output in outputs) {
+      if (output is! Map) continue;
+      try {
+        if ((output['claimed'] as num? ?? 0) != 0) continue;
+        final ephPub = base64Decode(output['eph_pub'].toString());
+        if (ephPub.length != 32) continue;
+        final tag = _unhex(output['stealth_tag']?.toString() ?? '');
+        if (tag == null || tag.length != 16) continue;
+        final scanned = await stealthScanOne(
+          viewSk: viewSk,
+          ephPub: ephPub,
+          stealthTag: tag,
+          encAmount: base64Decode(output['enc_amount']?.toString() ?? ''),
+        );
+        if (scanned == null) continue;
+        claims.add({
+          'id': output['id'],
+          'amount_raw': scanned.$1.toString(),
+          'epoch': output['epoch_id'],
+          'sender': output['sender_addr']?.toString() ?? '',
+          'tx_hash': output['tx_hash']?.toString() ?? '',
+          'claim_secret': _hex(scanned.$3),
+          'blinding_b64': base64Encode(scanned.$2),
+          'claimed': false,
+        });
+      } catch (_) {
+        continue;
+      }
+    }
+    return {
+      'ok': true,
+      'operation': 'stealth_scan_outputs',
+      'claims': claims,
+      'view_public_key_b64': base64Encode(viewPk),
+    };
   }
 
   Future<Map<String, dynamic>> stealthPrepareClaim({
@@ -148,11 +201,35 @@ class PvacOperations {
     return result;
   }
 
-  String _randomBase64(int length) {
+  String _randomBase64(int length) => base64Encode(_randomBytes(length));
+
+  Uint8List _randomBytes(int length) {
     final bytes = Uint8List(length);
     for (var i = 0; i < bytes.length; i++) {
       bytes[i] = _random.nextInt(256);
     }
-    return base64Encode(bytes);
+    return bytes;
   }
+}
+
+Uint8List _seedBytes(String privateKeyBase64) {
+  final raw = base64Decode(privateKeyBase64);
+  if (raw.length < 32) {
+    throw ArgumentError('private_key_b64 must contain at least 32 bytes');
+  }
+  return Uint8List.fromList(raw.sublist(0, 32));
+}
+
+String _hex(List<int> bytes) =>
+    bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+
+Uint8List? _unhex(String hex) {
+  if (hex.length.isOdd) return null;
+  final out = Uint8List(hex.length ~/ 2);
+  for (var i = 0; i < out.length; i++) {
+    final byte = int.tryParse(hex.substring(i * 2, i * 2 + 2), radix: 16);
+    if (byte == null) return null;
+    out[i] = byte;
+  }
+  return out;
 }

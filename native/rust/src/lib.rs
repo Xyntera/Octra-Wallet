@@ -28,5 +28,6 @@ pub mod ed25519;
 pub mod eip55;
 pub mod ffi;
 pub mod sealed;
+pub mod stealth;
 pub mod tx;
 pub mod vault;

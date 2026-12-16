@@ -1560,3 +1560,63 @@ at the next release pass). Verified locally: --generate and
 check mode both green against the host build. Runtime is
 minutes-scale (keygen + zero proof per profile); that is the
 price of pinning the real surface, paid only in CI.
+
+## 42. PVAC glue plan item 2: stealth + wrapper glue in Rust, OpenSSL/TweetNaCl dropped (2026-12-16)
+
+Stealth shared-secret/AES-GCM wrapper moved off the C++ core:
+new crate module `src/stealth.rs` (x25519-dalek + aes-gcm +
+curve25519-dalek Edwards->Montgomery conversion) behind three
+FFI calls (view keypair / send fields / scan-one, typed errors
+-110 low-order peer key, -111 invalid recipient Ed25519 key),
+Dart helper `lib/utils/stealth.dart` with a full Dart fallback
+(cryptography X25519/AES-GCM, BigInt Edwards validation +
+conversion) retained on every path, same pattern as slices
+1-7. Byte-compat proven against C++-generated fixtures
+(vendored stealth.hpp/crypto_utils.hpp/TweetNaCl compiled
+standalone for fixed inputs; crate tests/stealth_vectors.rs
+8/8, Dart test/stealth_glue_test.dart 12/12 incl. decrypting a
+C++-produced enc_amount blob and Rust-vs-Dart random parity).
+Wire formats unchanged: view keypair clamp(SHA-512(seed)),
+shared = SHA-256(X25519), OCTRA_STEALTH_TAG_V1 /
+OCTRA_CLAIM_SECRET_V1 / OCTRA_CLAIM_BIND_V1 domains,
+enc_amount = nonce||AES-256-GCM(amount_le64||blinding)||tag.
+Two fail-closed divergences from the old C++ glue, identical on
+Rust and Dart paths: low-order peer keys rejected (extended
+tree already did; legacy silently hashed the zero secret), and
+recipient Ed25519 keys that are not valid Edwards points
+rejected (OpenSSL BN conversion derived an unclaimable
+Montgomery coordinate for any 32 bytes).
+Wiring: PvacWorker/PvacOperations deriveViewKeypair and
+stealthScanOutputs now run in the glue layer (same result/claim
+shapes, scan skips untrusted non-matches); stealthPrepareSend
+computes eph_pub/tag/claim_pub/enc_amount in Dart/Rust and
+passes them to the C++ op, which validates shapes and does only
+the PVAC delta cipher + proofs (bad recipient keys now fail
+before minutes of range proofs). C++ ops derive_view_keypair /
+stealth_scan_outputs removed (smoke test asserts refusal);
+bridge version 0.3.0 -> 0.4.0; pvac_vectors.py no longer pins
+view keys from C++ (pinned in the stealth fixtures instead).
+OpenSSL/TweetNaCl sole-consumer check: PVAC trees contain no
+openssl include; the only consumers were stealth.hpp (EVP
+AES-GCM) and crypto_utils.hpp (BN conversion, plus unused
+inline PBKDF2/HMAC/wallet helpers) via the wrapper, and
+TweetNaCl via wrapper scalarmult/sign/hash. No plugin or
+platform file references libcrypto. Removed from all six
+platform build scripts, build_android_openssl.sh deleted,
+workflow OpenSSL build/install steps removed (Android verify
+step now asserts libcrypto.so absent and unlinked). Host build
+verified: ldd shows no libcrypto, liboctra_core.so
+1,781,312 -> 1,466,392 bytes; smoke test green. APK delta
+estimate (no APK built): -4.9 MB libcrypto.so (arm64, per
+beta.5 measurement) plus TweetNaCl/randombytes objects leaving
+liboctra_core.so, partly offset by x25519/curve25519 code
+joining liboctra_rust_core.so (host release 653,032 bytes
+total). Vendored stealth.hpp/crypto_utils.hpp/tweetnacl files
+stay in the vendor trees (upstream sync surface) but are no
+longer compiled. Verified: cargo test all suites green,
+wallet 117/117 (105 + 12 stealth) with Rust loaded, Studio
+54/54, analyze clean both. NOT verified: per-platform native
+builds (Android/iOS/macOS/Windows scripts edited, only host
+built locally; CI at next release pass is the proof), live
+stealth send/scan against a node (devnet PVAC lane dead,
+mainnet state-testing off-limits), on-device.

@@ -6,7 +6,8 @@
 /// security finding (c)), EIP-55 recipient checks and the address
 /// codec (slice 2), sealed-circle crypto (slice 3), vault crypto
 /// (slice 4), tx-building helpers (slice 5), HD
-/// derivation (slice 6), Ed25519 (slice 7).
+/// derivation (slice 6), Ed25519 (slice 7), stealth glue and
+/// the pvac_ser parser/validator (PVAC glue plan).
 ///
 /// Loading mirrors the PVAC bridge. `OCTRA_RUST_CORE_LIB` overrides
 /// the library path (tests / local dev). A failed load is NOT fatal:
@@ -119,6 +120,28 @@ typedef _DeriveChildC = Int32 Function(
 typedef _DerivePathC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint32>,
     Size, Pointer<Uint8>, Pointer<Uint8>);
 typedef _Ed25519PubkeyC = Int32 Function(Pointer<Uint8>, Pointer<Uint8>);
+typedef _StealthViewKeypairC = Int32 Function(
+    Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>);
+typedef _StealthSendFieldsC = Int32 Function(
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Pointer<Utf8>,
+    Uint64,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Pointer<Uint8>);
+typedef _StealthScanOneC = Int32 Function(
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    Size,
+    Pointer<Uint64>,
+    Pointer<Uint8>,
+    Pointer<Uint8>);
 typedef _Ed25519SignC = Int32 Function(
     Pointer<Uint8>, Pointer<Uint8>, Size, Pointer<Uint8>);
 typedef _DeriveForNetworkC = Int32 Function(
@@ -256,6 +279,31 @@ class OctraRustCore {
         _ed25519PublicKey = lib.lookupFunction<_Ed25519PubkeyC,
             int Function(Pointer<Uint8>, Pointer<Uint8>)>(
             'octra_core_ed25519_public_key'),
+        _stealthViewKeypair = lib.lookupFunction<_StealthViewKeypairC,
+            int Function(Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>)>(
+            'octra_core_stealth_view_keypair'),
+        _stealthSendFields = lib.lookupFunction<_StealthSendFieldsC,
+            int Function(
+                Pointer<Uint8>,
+                Pointer<Uint8>,
+                Pointer<Utf8>,
+                int,
+                Pointer<Uint8>,
+                Pointer<Uint8>,
+                Pointer<Uint8>,
+                Pointer<Uint8>,
+                Pointer<Uint8>,
+                Pointer<Uint8>)>('octra_core_stealth_send_fields'),
+        _stealthScanOne = lib.lookupFunction<_StealthScanOneC,
+            int Function(
+                Pointer<Uint8>,
+                Pointer<Uint8>,
+                Pointer<Uint8>,
+                Pointer<Uint8>,
+                int,
+                Pointer<Uint64>,
+                Pointer<Uint8>,
+                Pointer<Uint8>)>('octra_core_stealth_scan_one'),
         _ed25519Sign = lib.lookupFunction<_Ed25519SignC,
             int Function(Pointer<Uint8>, Pointer<Uint8>, int,
                 Pointer<Uint8>)>('octra_core_ed25519_sign');
@@ -404,6 +452,28 @@ class OctraRustCore {
   final int Function(Pointer<Uint8>, Pointer<Uint8>) _ed25519PublicKey;
   final int Function(Pointer<Uint8>, Pointer<Uint8>, int, Pointer<Uint8>)
       _ed25519Sign;
+  final int Function(Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>)
+      _stealthViewKeypair;
+  final int Function(
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Utf8>,
+      int,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>) _stealthSendFields;
+  final int Function(
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint64>,
+      Pointer<Uint8>,
+      Pointer<Uint8>) _stealthScanOne;
 
   Never _throw(int code) {
     final ptr = _lastError();
@@ -826,5 +896,97 @@ class OctraRustCore {
             _copyBytes(message, alloc), message.length, out);
         if (status != 0) return null;
         return Uint8List.fromList(out.asTypedList(64));
+      });
+
+  // ── Stealth glue (PVAC glue plan item 2) ──────────────────────
+  // Byte-identical to the vendored C++ stealth.hpp stack it
+  // replaces (C++-generated fixtures in the crate tests). Typed
+  // failures throw OctraRustCoreException (-110 low-order peer
+  // key, -111 invalid recipient Ed25519 public key) so callers
+  // never silently fall back on a security-relevant rejection;
+  // a missing library still falls back to Dart at the helper
+  // layer (lib/utils/stealth.dart).
+
+  /// (viewSk, viewPk) for a 32-byte Ed25519 seed.
+  (Uint8List, Uint8List) stealthViewKeypair(Uint8List edSeed) =>
+      using((alloc) {
+        final sk = alloc<Uint8>(32);
+        final pk = alloc<Uint8>(32);
+        final status =
+            _stealthViewKeypair(_copyBytes(edSeed, alloc), sk, pk);
+        if (status != 0) _throw(status);
+        return (
+          Uint8List.fromList(sk.asTypedList(32)),
+          Uint8List.fromList(pk.asTypedList(32))
+        );
+      });
+
+  /// Sender-side stealth fields: (ephPub, stealthTag, claimPub,
+  /// encAmount68). Throws on low-order/invalid recipient keys.
+  (Uint8List, Uint8List, Uint8List, Uint8List) stealthSendFields({
+    required Uint8List ephemeralSk,
+    required Uint8List recipientEdPub,
+    required String recipientAddr,
+    required int amount,
+    required Uint8List blinding,
+    required Uint8List nonce,
+  }) =>
+      using((alloc) {
+        final ephPub = alloc<Uint8>(32);
+        final tag = alloc<Uint8>(16);
+        final claimPub = alloc<Uint8>(32);
+        final encAmount = alloc<Uint8>(68);
+        final status = _stealthSendFields(
+          _copyBytes(ephemeralSk, alloc),
+          _copyBytes(recipientEdPub, alloc),
+          recipientAddr.toNativeUtf8(allocator: alloc),
+          amount,
+          _copyBytes(blinding, alloc),
+          _copyBytes(nonce, alloc),
+          ephPub,
+          tag,
+          claimPub,
+          encAmount,
+        );
+        if (status != 0) _throw(status);
+        return (
+          Uint8List.fromList(ephPub.asTypedList(32)),
+          Uint8List.fromList(tag.asTypedList(16)),
+          Uint8List.fromList(claimPub.asTypedList(32)),
+          Uint8List.fromList(encAmount.asTypedList(68)),
+        );
+      });
+
+  /// Recipient-side scan of one output: (amount, blinding,
+  /// claimSecret) on a tag match + successful decrypt, else null
+  /// (including low-order ephemeral keys — scanning skips what
+  /// is not ours, like the C++ loop did).
+  (int, Uint8List, Uint8List)? stealthScanOne({
+    required Uint8List viewSk,
+    required Uint8List ephPub,
+    required Uint8List stealthTag,
+    required Uint8List encAmount,
+  }) =>
+      using((alloc) {
+        final amount = alloc<Uint64>();
+        final blinding = alloc<Uint8>(32);
+        final claimSecret = alloc<Uint8>(32);
+        final status = _stealthScanOne(
+          _copyBytes(viewSk, alloc),
+          _copyBytes(ephPub, alloc),
+          _copyBytes(stealthTag, alloc),
+          _copyBytes(encAmount, alloc),
+          encAmount.length,
+          amount,
+          blinding,
+          claimSecret,
+        );
+        if (status == 0) return null;
+        if (status != 1) _throw(status);
+        return (
+          amount.value,
+          Uint8List.fromList(blinding.asTypedList(32)),
+          Uint8List.fromList(claimSecret.asTypedList(32)),
+        );
       });
 }

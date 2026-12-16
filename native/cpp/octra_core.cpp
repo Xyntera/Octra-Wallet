@@ -13,11 +13,13 @@
 #include <vector>
 
 #include "json.hpp"
-#include "stealth.hpp"
 
-extern "C" {
-#include "tweetnacl.h"
-}
+// Stealth glue (X25519 / SHA-256 domains / AES-256-GCM amount
+// wrapper) lives in the Rust core + Dart fallback
+// (lib/utils/stealth.dart) since the PVAC glue plan; this
+// wrapper only does PVAC FHE/proofs and receives precomputed
+// stealth fields for stealth_prepare_send. That is what lets
+// the native build drop OpenSSL libcrypto and TweetNaCl.
 
 extern "C" {
 #include "pvac_c_api.h"
@@ -194,15 +196,6 @@ std::array<uint8_t, 32> required_hex_32(const json& j, const char* key) {
         out[i] = static_cast<uint8_t>(std::stoul(part, nullptr, 16));
     }
     return out;
-}
-
-std::array<uint8_t, 64> ed25519_secret_from_seed_b64(const std::string& private_key_b64) {
-    auto seed = base64_decode(private_key_b64);
-    if (seed.size() < 32) throw std::invalid_argument("private_key_b64 must contain at least 32 bytes");
-    std::array<uint8_t, 64> sk{};
-    uint8_t pk[32] = {0};
-    crypto_sign_seed_keypair(pk, sk.data(), seed.data());
-    return sk;
 }
 
 std::vector<uint8_t> serialize_bytes(uint8_t* (*fn)(void*, size_t*), void* handle) {
@@ -469,22 +462,8 @@ json decrypt_balance(const json& payload) {
     };
 }
 
-json derive_view_keypair(const json& payload) {
-    auto ed_sk = ed25519_secret_from_seed_b64(required_string(payload, "private_key_b64"));
-    uint8_t view_sk[32] = {0};
-    uint8_t view_pk[32] = {0};
-    octra::derive_view_keypair(ed_sk.data(), view_sk, view_pk);
-    return {
-        {"operation", "derive_view_keypair"},
-        {"view_private_key_b64", base64_encode(view_sk, sizeof(view_sk))},
-        {"view_public_key_b64", base64_encode(view_pk, sizeof(view_pk))},
-    };
-}
-
 json stealth_prepare_send(const json& payload) {
     PvacContextNative ctx(required_string(payload, "private_key_b64"));
-    const auto recipient_public_key = required_b64(payload, "recipient_public_key_b64", 32);
-    const auto recipient_address = required_string(payload, "recipient_address");
     const uint64_t amount = required_u64(payload, "amount_raw");
     const uint64_t current_balance = required_u64(payload, "current_balance_raw");
     if (amount > current_balance) throw std::invalid_argument("amount exceeds current encrypted balance");
@@ -492,20 +471,33 @@ json stealth_prepare_send(const json& payload) {
     auto current_cipher = decode_cipher(required_string(payload, "current_cipher"));
     auto seed = required_b64_32(payload, "seed_b64");
     auto blinding = required_b64_32(payload, "blinding_b64");
-    auto eph_sk = required_b64_32(payload, "ephemeral_private_key_b64");
 
-    uint8_t recipient_view_pub[32] = {0};
-    if (!octra::ed25519_pub_to_x25519(recipient_public_key.data(), recipient_view_pub)) {
-        throw std::runtime_error("ed25519 to x25519 conversion failed");
+    // Stealth fields precomputed by the Dart/Rust glue layer
+    // (lib/utils/stealth.dart); validated for shape here so a
+    // malformed payload fails before the expensive proofs.
+    const auto eph_pub = required_b64(payload, "eph_pub_b64", 32);
+    const auto enc_amount_raw = base64_decode(required_string(payload, "enc_amount_b64"));
+    if (enc_amount_raw.size() != 68) {
+        throw std::invalid_argument("enc_amount_b64 must decode to 68 bytes");
     }
-
-    uint8_t eph_pub[32] = {0};
-    crypto_scalarmult_base(eph_pub, eph_sk.data());
-    auto shared = octra::ecdh_shared_secret(eph_sk.data(), recipient_view_pub);
-    auto stealth_tag = octra::compute_stealth_tag(shared);
-    auto claim_secret = octra::compute_claim_secret(shared);
-    auto claim_pub = octra::compute_claim_pub(claim_secret, recipient_address);
-    auto enc_amount = octra::encrypt_stealth_amount(shared, amount, blinding.data());
+    const auto stealth_tag = required_string(payload, "stealth_tag_hex");
+    const auto claim_pub = required_string(payload, "claim_pub_hex");
+    auto is_hex = [](const std::string& v, size_t len) {
+        if (v.size() != len) return false;
+        for (char c : v) {
+            const bool ok = (c >= '0' && c <= '9') ||
+                            (c >= 'a' && c <= 'f');
+            if (!ok) return false;
+        }
+        return true;
+    };
+    if (!is_hex(stealth_tag, 32)) {
+        throw std::invalid_argument("stealth_tag_hex must be 32 lowercase hex chars");
+    }
+    if (!is_hex(claim_pub, 64)) {
+        throw std::invalid_argument("claim_pub_hex must be 64 lowercase hex chars");
+    }
+    const std::string enc_amount = required_string(payload, "enc_amount_b64");
 
     CipherHandle delta_cipher(pvac_enc_value_seeded(ctx.pubkey, ctx.seckey, amount, seed.data()));
     if (!delta_cipher.value) throw std::runtime_error("pvac_enc_value_seeded failed");
@@ -555,10 +547,10 @@ json stealth_prepare_send(const json& payload) {
         {"commitment", base64_encode(commitment.data(), commitment.size())},
         {"range_proof_delta", encode_range_proof(range_delta.value)},
         {"range_proof_balance", encode_range_proof(range_balance.value)},
-        {"eph_pub", base64_encode(eph_pub, sizeof(eph_pub))},
-        {"stealth_tag", hex_encode(stealth_tag.data(), stealth_tag.size())},
+        {"eph_pub", base64_encode(eph_pub.data(), eph_pub.size())},
+        {"stealth_tag", stealth_tag},
         {"enc_amount", enc_amount},
-        {"claim_pub", hex_encode(claim_pub.data(), claim_pub.size())},
+        {"claim_pub", claim_pub},
         {"amount_commitment", base64_encode(amount_commitment.data(), amount_commitment.size())},
         {"send_zero_proof", encode_zero_proof(send_proof.value)},
     };
@@ -568,48 +560,6 @@ json stealth_prepare_send(const json& payload) {
         {"amount_raw", u64_to_string(amount)},
         {"new_balance_raw", u64_to_string(new_balance)},
         {"encrypted_data", encrypted_data},
-    };
-}
-
-json stealth_scan_outputs(const json& payload) {
-    auto ed_sk = ed25519_secret_from_seed_b64(required_string(payload, "private_key_b64"));
-    uint8_t view_sk[32] = {0};
-    uint8_t view_pk[32] = {0};
-    octra::derive_view_keypair(ed_sk.data(), view_sk, view_pk);
-
-    json claims = json::array();
-    const auto& outputs = payload.contains("outputs") && payload.at("outputs").is_array()
-        ? payload.at("outputs")
-        : json::array();
-    for (const auto& output : outputs) {
-        try {
-            if (output.value("claimed", 0) != 0) continue;
-            const auto eph_pub = base64_decode(output.at("eph_pub").get<std::string>());
-            if (eph_pub.size() != 32) continue;
-            auto shared = octra::ecdh_shared_secret(view_sk, eph_pub.data());
-            auto tag = octra::compute_stealth_tag(shared);
-            if (hex_encode(tag.data(), tag.size()) != output.value("stealth_tag", "")) continue;
-            auto dec = octra::decrypt_stealth_amount(shared, output.value("enc_amount", ""));
-            if (!dec.has_value()) continue;
-            auto claim_secret = octra::compute_claim_secret(shared);
-            claims.push_back({
-                {"id", output.value("id", json())},
-                {"amount_raw", u64_to_string(dec->amount)},
-                {"epoch", output.value("epoch_id", json())},
-                {"sender", output.value("sender_addr", "")},
-                {"tx_hash", output.value("tx_hash", "")},
-                {"claim_secret", hex_encode(claim_secret.data(), claim_secret.size())},
-                {"blinding_b64", base64_encode(dec->blinding.data(), dec->blinding.size())},
-                {"claimed", false},
-            });
-        } catch (...) {
-            continue;
-        }
-    }
-    return {
-        {"operation", "stealth_scan_outputs"},
-        {"claims", claims},
-        {"view_public_key_b64", base64_encode(view_pk, sizeof(view_pk))},
     };
 }
 
@@ -653,9 +603,7 @@ json run_privacy_operation(const json& payload) {
     if (op == "fhe_decrypt") return fhe_decrypt(payload);
     if (op == "encrypt_balance") return encrypt_balance(payload);
     if (op == "decrypt_balance") return decrypt_balance(payload);
-    if (op == "derive_view_keypair") return derive_view_keypair(payload);
     if (op == "stealth_prepare_send") return stealth_prepare_send(payload);
-    if (op == "stealth_scan_outputs") return stealth_scan_outputs(payload);
     if (op == "stealth_prepare_claim") return stealth_prepare_claim(payload);
     throw std::invalid_argument("unsupported privacy op: " + op);
 }
@@ -666,7 +614,7 @@ extern "C" {
 
 char* octra_core_version() {
     return ok({
-        {"version", "0.3.0"},
+        {"version", "0.4.0"},
         {"bridge", "cpp-ffi"},
         {"pvac", "webcli-native-c-api"},
         {"webcli", "0.05.01-alpha"},

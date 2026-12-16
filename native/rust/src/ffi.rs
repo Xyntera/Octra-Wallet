@@ -22,6 +22,8 @@
 //!   -16 total size mismatch, -17 total hash mismatch
 //! - address: -20 empty input, -21 invalid base58 character
 //! - vault: -30 decrypt failed, -31 invalid payload
+//! - stealth: -110 low-order peer key, -111 invalid recipient
+//!   Ed25519 public key
 //! - generic: -100 null/invalid argument, -101 invalid UTF-8
 
 use std::cell::RefCell;
@@ -885,6 +887,170 @@ pub unsafe extern "C" fn octra_core_ed25519_sign(
         let signature = crate::ed25519::sign(seed, message);
         std::ptr::copy_nonoverlapping(signature.as_ptr(), out_signature, 64);
         0
+    }))
+    .unwrap_or(-100)
+}
+
+// ── stealth ─────────────────────────────────────────────────────────
+
+fn stealth_code(e: &crate::stealth::StealthError) -> i32 {
+    set_last_error(e.to_string());
+    match e {
+        crate::stealth::StealthError::LowOrderPublicKey => -110,
+        crate::stealth::StealthError::InvalidRecipientPublicKey => -111,
+        crate::stealth::StealthError::InvalidEncAmountLength => -100,
+        crate::stealth::StealthError::DecryptFailed => -100,
+    }
+}
+
+/// # Safety
+/// `ptr` must be valid for `len` bytes; `out` writable for `len`.
+unsafe fn copy_out(ptr: *const u8, len: usize) -> Option<Vec<u8>> {
+    bytes(ptr, len).ok().map(|b| b.to_vec())
+}
+
+/// stealth view keypair -> status; seed 32 bytes, outs 32+32.
+///
+/// # Safety
+/// Seed valid for 32 bytes; outs writable for 32 bytes each.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_stealth_view_keypair(
+    ed_seed: *const u8,
+    out_view_sk: *mut u8,
+    out_view_pk: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(seed) = copy_out(ed_seed, 32) else { return -100 };
+        if out_view_sk.is_null() || out_view_pk.is_null() {
+            set_last_error("null out argument".into());
+            return -100;
+        }
+        let seed: &[u8; 32] = seed.as_slice().try_into().expect("32 bytes");
+        let (sk, pk) = crate::stealth::derive_view_keypair(seed);
+        std::ptr::copy_nonoverlapping(sk.as_ptr(), out_view_sk, 32);
+        std::ptr::copy_nonoverlapping(pk.as_ptr(), out_view_pk, 32);
+        0
+    }))
+    .unwrap_or(-100)
+}
+
+/// stealth send fields -> status. Inputs: ephemeral secret (32),
+/// recipient Ed25519 public key (32), recipient address (C
+/// string), amount, blinding (32), nonce (12). Outs: eph_pub
+/// (32), stealth_tag (16), claim_pub (32), enc_amount (68).
+///
+/// # Safety
+/// Buffers valid/writable for their stated lengths; address a
+/// valid C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_stealth_send_fields(
+    ephemeral_sk: *const u8,
+    recipient_ed_pub: *const u8,
+    recipient_addr: *const c_char,
+    amount: u64,
+    blinding: *const u8,
+    nonce: *const u8,
+    out_eph_pub: *mut u8,
+    out_stealth_tag: *mut u8,
+    out_claim_pub: *mut u8,
+    out_enc_amount: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Some(eph_sk), Some(recipient_pub), Some(blinding), Some(nonce)) = (
+            copy_out(ephemeral_sk, 32),
+            copy_out(recipient_ed_pub, 32),
+            copy_out(blinding, 32),
+            copy_out(nonce, 12),
+        ) else {
+            return -100;
+        };
+        let addr = match cstr(recipient_addr) {
+            Ok(a) => a,
+            Err(code) => return code,
+        };
+        if out_eph_pub.is_null()
+            || out_stealth_tag.is_null()
+            || out_claim_pub.is_null()
+            || out_enc_amount.is_null()
+        {
+            set_last_error("null out argument".into());
+            return -100;
+        }
+        match crate::stealth::stealth_send_fields(
+            eph_sk.as_slice().try_into().expect("32 bytes"),
+            recipient_pub.as_slice().try_into().expect("32 bytes"),
+            addr,
+            amount,
+            blinding.as_slice().try_into().expect("32 bytes"),
+            nonce.as_slice().try_into().expect("12 bytes"),
+        ) {
+            Ok(fields) => {
+                std::ptr::copy_nonoverlapping(
+                    fields.eph_pub.as_ptr(), out_eph_pub, 32);
+                std::ptr::copy_nonoverlapping(
+                    fields.stealth_tag.as_ptr(), out_stealth_tag, 16);
+                std::ptr::copy_nonoverlapping(
+                    fields.claim_pub.as_ptr(), out_claim_pub, 32);
+                std::ptr::copy_nonoverlapping(
+                    fields.enc_amount.as_ptr(), out_enc_amount, 68);
+                0
+            }
+            Err(e) => stealth_code(&e),
+        }
+    }))
+    .unwrap_or(-100)
+}
+
+/// stealth scan one output -> 1 match (outs written), 0 no
+/// match, negative on argument errors. Inputs: view secret
+/// (32), eph_pub (32), stealth_tag (16), enc_amount (len).
+/// Outs: amount (u64), blinding (32), claim_secret (32).
+///
+/// # Safety
+/// Buffers valid/writable for their stated lengths.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_stealth_scan_one(
+    view_sk: *const u8,
+    eph_pub: *const u8,
+    stealth_tag: *const u8,
+    enc_amount: *const u8,
+    enc_amount_len: usize,
+    out_amount: *mut u64,
+    out_blinding: *mut u8,
+    out_claim_secret: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Some(view_sk), Some(eph_pub), Some(tag), Some(enc)) = (
+            copy_out(view_sk, 32),
+            copy_out(eph_pub, 32),
+            copy_out(stealth_tag, 16),
+            copy_out(enc_amount, enc_amount_len),
+        ) else {
+            return -100;
+        };
+        if out_amount.is_null()
+            || out_blinding.is_null()
+            || out_claim_secret.is_null()
+        {
+            set_last_error("null out argument".into());
+            return -100;
+        }
+        match crate::stealth::stealth_scan_one(
+            view_sk.as_slice().try_into().expect("32 bytes"),
+            eph_pub.as_slice().try_into().expect("32 bytes"),
+            tag.as_slice().try_into().expect("16 bytes"),
+            &enc,
+        ) {
+            Some((amount, blinding, claim_secret)) => {
+                *out_amount = amount;
+                std::ptr::copy_nonoverlapping(
+                    blinding.as_ptr(), out_blinding, 32);
+                std::ptr::copy_nonoverlapping(
+                    claim_secret.as_ptr(), out_claim_secret, 32);
+                1
+            }
+            None => 0,
+        }
     }))
     .unwrap_or(-100)
 }

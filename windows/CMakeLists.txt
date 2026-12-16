@@ -89,7 +89,7 @@ endif()
 
 # Bundle the Octra PVAC native core when it has been built
 # (native/cpp/build_windows_msys2.sh). Any extra runtime DLLs dropped in
-# the same directory (e.g. libcrypto) are bundled alongside it.
+# the same directory are bundled alongside it.
 file(GLOB OCTRA_CORE_WINDOWS_DLLS
   "${CMAKE_CURRENT_SOURCE_DIR}/../native/cpp/target/windows/*.dll")
 if(OCTRA_CORE_WINDOWS_DLLS)

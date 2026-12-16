@@ -54,19 +54,12 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ANDROID_NDK_VERSION"
 
-      - name: Build Android OpenSSL
-        env:
-          ANDROID_HOST_TAG: linux-x86_64
-        run: |
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
-          native/cpp/build_android_openssl.sh
 
       - name: Build Android native core
         env:
           ANDROID_HOST_TAG: linux-x86_64
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
-          source native/cpp/target/openssl-android/env.sh
           native/cpp/build_android.sh
 
       - name: Build Android Rust core
@@ -220,14 +213,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up MSYS2 (MinGW64 + OpenSSL)
+      - name: Set up MSYS2 (MinGW64)
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
           update: false
           install: >-
             mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-openssl
 
       - name: Build native PVAC core DLL
         shell: msys2 {0}
@@ -305,8 +297,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install OpenSSL
-        run: brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
 
       - name: Build native PVAC core dylib
         run: native/cpp/build_macos.sh
@@ -373,14 +363,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up MSYS2 (MinGW64 + OpenSSL)
+      - name: Set up MSYS2 (MinGW64)
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
           update: false
           install: >-
             mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-openssl
 
       - name: Build native PVAC core DLL
         shell: msys2 {0}
@@ -570,8 +559,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install OpenSSL
-        run: brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
 
       - name: Build native PVAC core dylib
         run: native/cpp/build_macos.sh

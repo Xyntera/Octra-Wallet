@@ -12,7 +12,8 @@ from the C++ core itself:
   * aes_kat
   * seeded encrypt (enc_value_seeded) cipher SHA-256 per profile
   * Pedersen amount commitment from encrypt_balance
-  * derive_view_keypair (stealth view keys)
+  * (stealth view keys moved to the Rust/Dart glue in item 2;
+    pinned there against C++-generated fixtures instead)
   * a pvac_ser v1–v5 cipher corpus (vectors/corpus/cipher_v*.bin)
     with per-version decrypt expectations, including the pinned
     Dec 5 hazard: the extended stack silently mis-decodes legacy
@@ -189,10 +190,6 @@ def collect(lib, stacks):
         assert bal["ok"], bal
         bal_cipher = cipher_raw(bal["encrypted_data"]["cipher"])
 
-        view = call(lib, fn, {"op": "derive_view_keypair",
-                              "private_key_b64": b64(SEED)})
-        assert view["ok"], view
-
         vectors["profiles"][profile] = {
             "pubkey_sha256": sha256_hex(pubkey),
             "pubkey_len": len(pubkey),
@@ -203,8 +200,6 @@ def collect(lib, stacks):
             "encrypt_balance_cipher_sha256": sha256_hex(bal_cipher),
             "amount_commitment_b64":
                 bal["encrypted_data"]["amount_commitment"],
-            "view_private_key_b64": view["view_private_key_b64"],
-            "view_public_key_b64": view["view_public_key_b64"],
         }
 
     corpus = {
@@ -350,7 +345,7 @@ def main():
         for failure in failures:
             print(f"  - {failure}")
         return 1
-    print("pvac vectors ok: keygen/encrypt/commit/aes_kat/view "
+    print("pvac vectors ok: keygen/encrypt/commit/aes_kat "
           "pinned for both profiles; corpus v1-v5 behaviour pinned")
     return 0
 

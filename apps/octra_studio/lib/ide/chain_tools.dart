@@ -64,7 +64,7 @@ class _ChainToolsTabState extends State<ChainToolsTab> {
         hintText: hint,
         hintStyle: Ide.uiSize(13, color: Ide.faint),
         filled: true,
-        fillColor: const Color(0xFF23232F),
+        fillColor: Ide.field,
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(9),
             borderSide: BorderSide.none),
@@ -89,7 +89,7 @@ class _ChainToolsTabState extends State<ChainToolsTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: Ide.uiSize(19, color: Colors.white, weight: FontWeight.w700)),
+          Text(title, style: Ide.uiSize(19, color: Ide.bright, weight: FontWeight.w700)),
           const SizedBox(height: 3),
           Text(sub, style: Ide.uiSize(12.5, color: Ide.faint)),
           const SizedBox(height: 8),
@@ -114,7 +114,7 @@ class _ChainToolsTabState extends State<ChainToolsTab> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Chain Tools',
-                style: Ide.uiSize(26, color: Colors.white, weight: FontWeight.w700)),
+                style: Ide.uiSize(26, color: Ide.bright, weight: FontWeight.w700)),
             const SizedBox(height: 4),
             Text('Bridge and swap on Octra — simple cards, everything tracked below.',
                 style: Ide.uiSize(13.5, color: Ide.muted)),
@@ -156,7 +156,7 @@ class _ChainToolsTabState extends State<ChainToolsTab> {
               backgroundColor: WidgetStateProperty.resolveWith((states) =>
                   states.contains(WidgetState.selected)
                       ? Ide.accent
-                      : const Color(0xFF23232F)),
+                      : Ide.field),
               foregroundColor: WidgetStateProperty.all(Colors.white),
               textStyle: WidgetStateProperty.all(Ide.uiSize(13)),
             ),
@@ -223,7 +223,7 @@ class _ChainToolsTabState extends State<ChainToolsTab> {
               width: double.infinity,
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: const Color(0xFF14141B),
+                color: Ide.bg,
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: Ide.lineSoft),
               ),
@@ -373,7 +373,7 @@ class _ChainToolsTabState extends State<ChainToolsTab> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Bridge activity', style: Ide.uiSize(15, color: Colors.white, weight: FontWeight.w600)),
+        Text('Bridge activity', style: Ide.uiSize(15, color: Ide.bright, weight: FontWeight.w600)),
         const SizedBox(height: 10),
         for (final e in entries)
           Container(
@@ -404,7 +404,7 @@ class _ChainToolsTabState extends State<ChainToolsTab> {
                     style: Ide.uiSize(12, color: statusColor(e['status']?.toString() ?? ''), weight: FontWeight.w600)),
                 IconButton(
                   tooltip: 'Refresh status',
-                  icon: const Icon(Icons.refresh, size: 15, color: Ide.muted),
+                  icon: Icon(Icons.refresh, size: 15, color: Ide.muted),
                   onPressed: () => e['direction'] == 'e2o'
                       ? ctrl.refreshBridgeBackEntry(e)
                       : ctrl.refreshBridgeEntry(e),

@@ -1199,3 +1199,36 @@ shared editor, collapse on last close, merge dedupe, ratio
 clamp, delete from both, JSON round-trip, restore filtering).
 NOT verified: on-device rendering/drag feel (rides
 Abdurahman's Studio install).
+
+## 34. OctraStudio settings, keybindings, themes (2026-12-16)
+
+Settings surface (activity-bar gear, palette, quick open):
+Appearance theme cards with live mini-previews, editor font
+size / tab size (2/4/8) / word wrap / auto-save, and a
+read-only keybindings reference (rebinding deferred: bindings
+are hardcoded in the shell/editor key handlers and need a
+keymap layer). Themes: Octra Dark (the original palette,
+unchanged values, still the default), Octra Navy, Octra Light
+(syntax colors darkened for white). Ide colors now delegate to
+the active IdePalette, so a switch recolors shell, editor
+(incl. AML syntax), tabs and Material foundation on rebuild;
+headings/active labels read Ide.bright (white on dark, near-
+black on light) while on-color icons/badges/status bar stay
+white. The pre-IDE vault flow keeps the wallet look by design.
+Preferences persist under the `ide` key of
+~/.octra-studio.json; both writers (AI settings, IDE settings)
+merge instead of clobbering, and the theme loads synchronously
+so there is no dark flash. Editor: font size is the zoom base
+(Ctrl+0 resets to it), tab size drives Tab/dedent/auto-indent,
+word-wrap off scrolls sideways on a wide canvas (TextField has
+no softWrap switch; lines beyond the canvas still wrap).
+Auto-save writes the project 1.5 s after edits stop, only
+after a first manual save/open — fresh templates never write
+themselves to disk. Developer Tools activity icon is now a
+construction glyph; the gear opens Settings.
+Verified locally: Studio analyze clean, Studio tests 39/39
+(new ide_settings_test.dart 8/8: defaults, validation/clamps,
+merge-save preserving AI keys, corrupt-file defaults, dark
+palette values pinned, theme switching, unknown-theme
+fallback). NOT verified: on-device light-theme contrast pass
+and wrap-off scroll feel (rides Abdurahman's Studio install).

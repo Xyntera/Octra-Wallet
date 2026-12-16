@@ -191,7 +191,7 @@ class _CircleStudioTabState extends State<CircleStudioTab> {
         backgroundColor: Ide.side,
         title: Text('Publish circle — dry run',
             style:
-                Ide.uiSize(16, color: Colors.white, weight: FontWeight.w600)),
+                Ide.uiSize(16, color: Ide.bright, weight: FontWeight.w600)),
         content: Text(
           'Network: ${_ctrl.activeNetworkLabelSync}\n'
           'Owner: ${_ctrl.currentWallet?.address ?? ''}\n'
@@ -300,7 +300,7 @@ class _CircleStudioTabState extends State<CircleStudioTab> {
         hintText: hint,
         hintStyle: Ide.uiSize(13, color: Ide.faint),
         filled: true,
-        fillColor: const Color(0xFF23232F),
+        fillColor: Ide.field,
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(9),
             borderSide: BorderSide.none),
@@ -321,7 +321,7 @@ class _CircleStudioTabState extends State<CircleStudioTab> {
           children: [
             Text('Circle Studio',
                 style: Ide.uiSize(26,
-                    color: Colors.white, weight: FontWeight.w700)),
+                    color: Ide.bright, weight: FontWeight.w700)),
             const SizedBox(height: 4),
             Text(
               'Build a circle and publish it to '
@@ -343,7 +343,7 @@ class _CircleStudioTabState extends State<CircleStudioTab> {
                 backgroundColor: WidgetStateProperty.resolveWith((states) =>
                     states.contains(WidgetState.selected)
                         ? Ide.accent
-                        : const Color(0xFF23232F)),
+                        : Ide.field),
                 foregroundColor: WidgetStateProperty.all(Colors.white),
                 textStyle: WidgetStateProperty.all(Ide.uiSize(13)),
               ),
@@ -403,14 +403,14 @@ class _CircleStudioTabState extends State<CircleStudioTab> {
                   padding: const EdgeInsets.symmetric(
                       horizontal: 22, vertical: 13)),
               child: _publishing
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white))
+                          strokeWidth: 2, color: Ide.bright))
                   : Text('Publish circle',
                       style: Ide.uiSize(14,
-                          color: Colors.white, weight: FontWeight.w600)),
+                          color: Ide.bright, weight: FontWeight.w600)),
             ),
             if (_error != null) ...[
               const SizedBox(height: 14),
@@ -422,7 +422,7 @@ class _CircleStudioTabState extends State<CircleStudioTab> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF14141B),
+                  color: Ide.bg,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: Ide.lineSoft),
                 ),
@@ -463,12 +463,12 @@ class _CircleStudioTabState extends State<CircleStudioTab> {
         children: [
           Row(
             children: [
-              const Icon(Icons.check_circle_outline,
+              Icon(Icons.check_circle_outline,
                   size: 20, color: Ide.green),
               const SizedBox(width: 10),
               Text('Your circle is live',
                   style: Ide.uiSize(17,
-                      color: Colors.white, weight: FontWeight.w700)),
+                      color: Ide.bright, weight: FontWeight.w700)),
             ],
           ),
           const SizedBox(height: 10),
@@ -530,7 +530,7 @@ class _CircleStudioTabState extends State<CircleStudioTab> {
               if (_files.length > 1)
                 IconButton(
                   tooltip: 'Remove file',
-                  icon: const Icon(Icons.delete_outline,
+                  icon: Icon(Icons.delete_outline,
                       size: 18, color: Ide.muted),
                   onPressed: _publishing
                       ? null
@@ -546,13 +546,13 @@ class _CircleStudioTabState extends State<CircleStudioTab> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
               decoration: BoxDecoration(
-                color: const Color(0xFF14141B),
+                color: Ide.bg,
                 borderRadius: BorderRadius.circular(9),
                 border: Border.all(color: Ide.lineSoft),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.insert_drive_file_outlined,
+                  Icon(Icons.insert_drive_file_outlined,
                       size: 16, color: Ide.muted),
                   const SizedBox(width: 8),
                   Expanded(

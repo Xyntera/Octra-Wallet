@@ -78,7 +78,7 @@ class _AiTabState extends State<AiTab> {
         hintText: hint,
         hintStyle: Ide.uiSize(12.5, color: Ide.faint),
         filled: true,
-        fillColor: const Color(0xFF23232F),
+        fillColor: Ide.field,
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(8),
             borderSide: BorderSide.none),
@@ -98,7 +98,7 @@ class _AiTabState extends State<AiTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: Ide.uiSize(18, color: Colors.white, weight: FontWeight.w700)),
+          Text(title, style: Ide.uiSize(18, color: Ide.bright, weight: FontWeight.w700)),
           const SizedBox(height: 3),
           Text(sub, style: Ide.uiSize(12.5, color: Ide.faint)),
           const SizedBox(height: 12),
@@ -426,7 +426,7 @@ class _AiTabState extends State<AiTab> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('AI',
-                style: Ide.uiSize(26, color: Colors.white, weight: FontWeight.w700)),
+                style: Ide.uiSize(26, color: Ide.bright, weight: FontWeight.w700)),
             const SizedBox(height: 4),
             Text('Connect an AI to the studio, or chat with one right here.',
                 style: Ide.uiSize(13.5, color: Ide.muted)),
@@ -467,7 +467,7 @@ class _AiTabState extends State<AiTab> {
                 const SizedBox(width: 12),
                 DropdownButton<TrustMode>(
                   value: engine.trustMode,
-                  dropdownColor: const Color(0xFF25252F),
+                  dropdownColor: Ide.raised,
                   style: Ide.uiSize(12.5),
                   items: const [
                     DropdownMenuItem(
@@ -495,18 +495,18 @@ class _AiTabState extends State<AiTab> {
                   margin: const EdgeInsets.only(top: 10),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF2A2410),
+                    color: Ide.amber.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: Ide.amber),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.lock_outline, size: 16, color: Ide.amber),
+                      Icon(Icons.lock_outline, size: 16, color: Ide.amber),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
                           '${ap.summary}${ap.external ? '  ·  requested by an external agent' : ''}',
-                          style: Ide.uiSize(13, color: Colors.white),
+                          style: Ide.uiSize(13, color: Ide.bright),
                         ),
                       ),
                       TextButton(
@@ -591,9 +591,9 @@ class _AiTabState extends State<AiTab> {
             'always stays a human click.',
             style: Ide.uiSize(12, color: Ide.faint),
           ),
-          const Divider(height: 28, color: Ide.lineSoft),
+          Divider(height: 28, color: Ide.lineSoft),
           Text('Connect Muse from your chat',
-              style: Ide.uiSize(14, color: Colors.white, weight: FontWeight.w600)),
+              style: Ide.uiSize(14, color: Ide.bright, weight: FontWeight.w600)),
           const SizedBox(height: 4),
           Text(
             'Let the Muse in your chat reach this studio over your '
@@ -681,7 +681,7 @@ class _AiTabState extends State<AiTab> {
                 child: DropdownButtonFormField<String>(
                   initialValue: settings.provider,
                   decoration: _field('Provider'),
-                  dropdownColor: const Color(0xFF25252F),
+                  dropdownColor: Ide.raised,
                   items: const [
                     DropdownMenuItem(value: 'anthropic', child: Text('Anthropic (Claude)')),
                     DropdownMenuItem(value: 'openai', child: Text('OpenAI-compatible')),
@@ -762,8 +762,8 @@ class _AiTabState extends State<AiTab> {
                 ])
                   ActionChip(
                     label: Text(prompt, style: Ide.uiSize(12)),
-                    backgroundColor: const Color(0xFF23232F),
-                    side: const BorderSide(color: Ide.lineSoft),
+                    backgroundColor: Ide.field,
+                    side: BorderSide(color: Ide.lineSoft),
                     onPressed: () => setState(() => _input.text = prompt),
                   ),
               ],
@@ -782,8 +782,8 @@ class _AiTabState extends State<AiTab> {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: m.role == 'user'
-                    ? const Color(0xFF23233A)
-                    : const Color(0xFF14141B),
+                    ? Ide.violet.withValues(alpha: 0.18)
+                    : Ide.bg,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: Ide.lineSoft),
               ),

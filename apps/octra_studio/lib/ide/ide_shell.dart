@@ -20,7 +20,9 @@ import 'privacy_tab.dart';
 import 'studio_bridge.dart';
 import 'wallet_tab.dart';
 import 'diagnostics.dart';
+import 'ide_settings.dart';
 import 'ide_state.dart';
+import 'settings_tab.dart';
 import 'tx_queue.dart';
 import 'ide_theme.dart';
 import 'palette.dart';
@@ -41,6 +43,7 @@ class _IdeShellState extends State<IdeShell> {
   final _params = TextEditingController();
   final _programAddr = TextEditingController();
   AiSettings? _aiSettings;
+  final _ideSettings = IdeSettings.loadSync();
   StudioBridge? _bridge;
   AgentEngine? _engine;
   final _keys = FocusNode();
@@ -52,6 +55,8 @@ class _IdeShellState extends State<IdeShell> {
   @override
   void initState() {
     super.initState();
+    Ide.applyTheme(_ideSettings.theme);
+    ide.autoSaveEnabled = _ideSettings.autoSave;
     // Start the Studio Bridge so an external AI (Claude, Muse,
     // scripts) can connect from the moment the studio opens.
     AiSettings.load().then((s) async {
@@ -90,8 +95,8 @@ class _IdeShellState extends State<IdeShell> {
       builder: (ctx) {
         final c = TextEditingController();
         return AlertDialog(
-          backgroundColor: const Color(0xFF25252F),
-          title: Text('Go to line', style: Ide.uiSize(15, color: Colors.white, weight: FontWeight.w600)),
+          backgroundColor: Ide.raised,
+          title: Text('Go to line', style: Ide.uiSize(15, color: Ide.bright, weight: FontWeight.w600)),
           content: TextField(
             controller: c,
             autofocus: true,
@@ -112,6 +117,13 @@ class _IdeShellState extends State<IdeShell> {
   }
 
   WalletController get _ctrl => context.read<WalletController>();
+
+  void _applySettings() {
+    Ide.applyTheme(_ideSettings.theme);
+    ide.autoSaveEnabled = _ideSettings.autoSave;
+    _ideSettings.save();
+    setState(() {});
+  }
 
   @override
   void dispose() {
@@ -150,8 +162,8 @@ class _IdeShellState extends State<IdeShell> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF25252F),
-        title: Text('Deploy program?', style: Ide.uiSize(17, color: Colors.white, weight: FontWeight.w600)),
+        backgroundColor: Ide.raised,
+        title: Text('Deploy program?', style: Ide.uiSize(17, color: Ide.bright, weight: FontWeight.w600)),
         content: Text(
             'Network: ${ctrl.isDevnetSync ? 'devnet' : 'mainnet'}\n'
             'Base fee: ${ide.deployFeeOu} ou (the node minimum applies '
@@ -178,8 +190,8 @@ class _IdeShellState extends State<IdeShell> {
     final picked = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF25252F),
-        title: Text('Open project', style: Ide.uiSize(16, color: Colors.white, weight: FontWeight.w600)),
+        backgroundColor: Ide.raised,
+        title: Text('Open project', style: Ide.uiSize(16, color: Ide.bright, weight: FontWeight.w600)),
         content: SizedBox(
           width: 360,
           child: ListView(
@@ -188,7 +200,7 @@ class _IdeShellState extends State<IdeShell> {
               for (final n in names)
                 ListTile(
                   dense: true,
-                  leading: const Icon(Icons.folder_open_outlined, size: 17, color: Ide.accent),
+                  leading: Icon(Icons.folder_open_outlined, size: 17, color: Ide.accent),
                   title: Text(n.replaceAll('.json', ''), style: Ide.uiSize(13.5)),
                   onTap: () => Navigator.pop(ctx, n),
                 ),
@@ -222,6 +234,8 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('View: Documentation', () => ide.openTab(const IdeTab.special('docs'))),
       PaletteItem('View: AI Assistant', () => ide.openTab(const IdeTab.special('ai'))),
       PaletteItem('View: Wallet', () => ide.openTab(const IdeTab.special('wallet'))),
+      PaletteItem('View: Settings', () => ide.openTab(const IdeTab.special('settings')),
+          subtitle: 'theme · editor · keybindings'),
       PaletteItem('View: Explorer', () => ide.setSideView(SideView.explorer)),
       PaletteItem('View: Search', () => ide.setSideView(SideView.search)),
       PaletteItem('View: Circles', () => ide.setSideView(SideView.circles)),
@@ -255,6 +269,7 @@ class _IdeShellState extends State<IdeShell> {
       PaletteItem('Documentation', () => ide.openTab(const IdeTab.special('docs')), subtitle: 'tab'),
       PaletteItem('AI Assistant', () => ide.openTab(const IdeTab.special('ai')), subtitle: 'tab'),
       PaletteItem('Wallet', () => ide.openTab(const IdeTab.special('wallet')), subtitle: 'tab'),
+      PaletteItem('Settings', () => ide.openTab(const IdeTab.special('settings')), subtitle: 'tab'),
     ];
   }
 
@@ -389,7 +404,7 @@ class _IdeShellState extends State<IdeShell> {
     Widget menu(String label, Map<String, VoidCallback> items) {
       return PopupMenuButton<String>(
         tooltip: '',
-        color: const Color(0xFF25252F),
+        color: Ide.raised,
         onSelected: (k) => items[k]?.call(),
         itemBuilder: (_) => [
           for (final e in items.entries)
@@ -448,14 +463,14 @@ class _IdeShellState extends State<IdeShell> {
               width: 430,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
-                color: const Color(0xFF2A2A38),
+                color: Ide.fieldAlt,
                 borderRadius: BorderRadius.circular(7),
                 border: Border.all(color: Ide.lineSoft),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.search, size: 13, color: Ide.faint),
+                  Icon(Icons.search, size: 13, color: Ide.faint),
                   const SizedBox(width: 7),
                   Text('${ide.projectName} · ${ctrl.activeNetworkLabelSync}',
                       style: Ide.uiSize(12, color: Ide.muted)),
@@ -466,17 +481,17 @@ class _IdeShellState extends State<IdeShell> {
           const Spacer(),
           IconButton(
             tooltip: 'Toggle sidebar (Ctrl+B)',
-            icon: const Icon(Icons.view_sidebar_outlined, size: 17, color: Ide.muted),
+            icon: Icon(Icons.view_sidebar_outlined, size: 17, color: Ide.muted),
             onPressed: () => setState(() => ide.sidebarVisible = !ide.sidebarVisible),
           ),
           IconButton(
             tooltip: 'Toggle panel (Ctrl+J)',
-            icon: const Icon(Icons.view_agenda_outlined, size: 17, color: Ide.muted),
+            icon: Icon(Icons.view_agenda_outlined, size: 17, color: Ide.muted),
             onPressed: () => setState(() => ide.panelVisible = !ide.panelVisible),
           ),
           IconButton(
             tooltip: 'Toggle inspector',
-            icon: const Icon(Icons.view_column_outlined, size: 17, color: Ide.muted),
+            icon: Icon(Icons.view_column_outlined, size: 17, color: Ide.muted),
             onPressed: () => setState(() => _inspectorVisible = !_inspectorVisible),
           ),
         ],
@@ -496,7 +511,7 @@ class _IdeShellState extends State<IdeShell> {
             decoration: BoxDecoration(
               border: Border(left: BorderSide(color: active ? Ide.accent : Colors.transparent, width: 2)),
             ),
-            child: Icon(icon, size: 23, color: active ? Colors.white : Ide.faint),
+            child: Icon(icon, size: 23, color: active ? Ide.bright : Ide.faint),
           ),
         ),
       );
@@ -516,7 +531,7 @@ class _IdeShellState extends State<IdeShell> {
             message: 'Chain Tools — Bridge & Swap',
             child: GestureDetector(
               onTap: () => ide.openTab(const IdeTab.special('chain-tools')),
-              child: const SizedBox(
+              child: SizedBox(
                 width: 52, height: 48,
                 child: Icon(Icons.swap_horiz, size: 22, color: Ide.faint),
               ),
@@ -526,7 +541,7 @@ class _IdeShellState extends State<IdeShell> {
             message: 'Privacy Tools',
             child: GestureDetector(
               onTap: () => ide.openTab(const IdeTab.special('privacy')),
-              child: const SizedBox(
+              child: SizedBox(
                 width: 52, height: 48,
                 child: Icon(Icons.shield_outlined, size: 22, color: Ide.faint),
               ),
@@ -536,7 +551,7 @@ class _IdeShellState extends State<IdeShell> {
             message: 'Documentation',
             child: GestureDetector(
               onTap: () => ide.openTab(const IdeTab.special('docs')),
-              child: const SizedBox(
+              child: SizedBox(
                 width: 52, height: 48,
                 child: Icon(Icons.menu_book_outlined, size: 22, color: Ide.faint),
               ),
@@ -546,7 +561,7 @@ class _IdeShellState extends State<IdeShell> {
             message: 'AI Assistant — connect Claude / Muse, or chat',
             child: GestureDetector(
               onTap: () => ide.openTab(const IdeTab.special('ai')),
-              child: const SizedBox(
+              child: SizedBox(
                 width: 52, height: 48,
                 child: Icon(Icons.auto_awesome_outlined, size: 22, color: Ide.faint),
               ),
@@ -554,12 +569,22 @@ class _IdeShellState extends State<IdeShell> {
           ),
           const Spacer(),
           Tooltip(
+            message: 'Settings — theme, editor, keybindings',
+            child: GestureDetector(
+              onTap: () => ide.openTab(const IdeTab.special('settings')),
+              child: SizedBox(
+                width: 52, height: 48,
+                child: Icon(Icons.settings_outlined, size: 22, color: Ide.faint),
+              ),
+            ),
+          ),
+          Tooltip(
             message: 'Developer Tools',
             child: GestureDetector(
               onTap: () => ide.openTab(const IdeTab.special('dev-tools')),
-              child: const SizedBox(
+              child: SizedBox(
                 width: 52, height: 48,
-                child: Icon(Icons.settings_outlined, size: 22, color: Ide.faint),
+                child: Icon(Icons.construction_outlined, size: 22, color: Ide.faint),
               ),
             ),
           ),
@@ -607,7 +632,7 @@ class _IdeShellState extends State<IdeShell> {
         _sideHeader('EXPLORER',
             IconButton(
               tooltip: 'New file',
-              icon: const Icon(Icons.note_add_outlined, size: 16, color: Ide.muted),
+              icon: Icon(Icons.note_add_outlined, size: 16, color: Ide.muted),
               onPressed: ide.addFile,
             )),
         Padding(
@@ -633,7 +658,7 @@ class _IdeShellState extends State<IdeShell> {
                 ListTile(
                   dense: true,
                   visualDensity: VisualDensity.compact,
-                  leading: const Icon(Icons.description_outlined, size: 15, color: Ide.faint),
+                  leading: Icon(Icons.description_outlined, size: 15, color: Ide.faint),
                   title: Text(t, style: Ide.uiSize(13)),
                   subtitle: Text('load as new project', style: Ide.uiSize(11, color: Ide.faint)),
                   onTap: () => ide.loadTemplate(t),
@@ -642,7 +667,7 @@ class _IdeShellState extends State<IdeShell> {
           ),
         ),
         Container(
-          decoration: const BoxDecoration(border: Border(top: BorderSide(color: Ide.lineSoft))),
+          decoration: BoxDecoration(border: Border(top: BorderSide(color: Ide.lineSoft))),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(
             children: [
@@ -686,7 +711,7 @@ class _IdeShellState extends State<IdeShell> {
             const SizedBox(width: 8),
             Expanded(
               child: Text(path,
-                  style: Ide.uiSize(13, color: active ? Colors.white : Ide.text),
+                  style: Ide.uiSize(13, color: active ? Ide.bright : Ide.text),
                   overflow: TextOverflow.ellipsis),
             ),
             if (path == ide.mainPath)
@@ -695,14 +720,14 @@ class _IdeShellState extends State<IdeShell> {
               Container(
                 width: 8, height: 8,
                 margin: const EdgeInsets.only(left: 6),
-                decoration: const BoxDecoration(color: Ide.amber, shape: BoxShape.circle),
+                decoration: BoxDecoration(color: Ide.amber, shape: BoxShape.circle),
               ),
             Tooltip(
               message: 'Open in split editor',
               child: GestureDetector(
                 onTap: () => ide.openFileInSplit(path),
-                child: const Padding(
-                  padding: EdgeInsets.only(left: 6),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 6),
                   child: Icon(Icons.vertical_split, size: 14, color: Ide.faint),
                 ),
               ),
@@ -717,7 +742,7 @@ class _IdeShellState extends State<IdeShell> {
     Widget row(String title, String sub, IdeTab tab) {
       return ListTile(
         dense: true,
-        leading: const Icon(Icons.hub_outlined, size: 16, color: Ide.accent),
+        leading: Icon(Icons.hub_outlined, size: 16, color: Ide.accent),
         title: Text(title, style: Ide.uiSize(13.5)),
         subtitle: Text(sub, style: Ide.uiSize(11.5, color: Ide.faint)),
         onTap: () => ide.openTab(tab),
@@ -753,7 +778,7 @@ class _IdeShellState extends State<IdeShell> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(ide.projectName, style: Ide.uiSize(14, color: Colors.white, weight: FontWeight.w600)),
+              Text(ide.projectName, style: Ide.uiSize(14, color: Ide.bright, weight: FontWeight.w600)),
               const SizedBox(height: 2),
               Text('${ide.compilableFiles().length} AML file(s) · main: ${ide.mainPath}',
                   style: Ide.uiSize(12, color: Ide.faint)),
@@ -776,7 +801,7 @@ class _IdeShellState extends State<IdeShell> {
                   hintText: 'constructor params (JSON, optional)',
                   hintStyle: Ide.monoSize(12, color: Ide.faint),
                   filled: true,
-                  fillColor: const Color(0xFF23232F),
+                  fillColor: Ide.field,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(7), borderSide: BorderSide.none),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                   isCollapsed: true,
@@ -920,18 +945,18 @@ class _IdeShellState extends State<IdeShell> {
           if (group == 0) ...[
             IconButton(
               tooltip: 'Split editor (Ctrl+\\)',
-              icon: const Icon(Icons.vertical_split, size: 16, color: Ide.muted),
+              icon: Icon(Icons.vertical_split, size: 16, color: Ide.muted),
               onPressed: () => ide.openInSplit(ide.activeTabFor(0)),
             ),
             IconButton(
               tooltip: 'New file',
-              icon: const Icon(Icons.add, size: 16, color: Ide.muted),
+              icon: Icon(Icons.add, size: 16, color: Ide.muted),
               onPressed: ide.addFile,
             ),
           ] else
             IconButton(
               tooltip: 'Close split editor',
-              icon: const Icon(Icons.close, size: 16, color: Ide.muted),
+              icon: Icon(Icons.close, size: 16, color: Ide.muted),
               onPressed: ide.closeSplit,
             ),
         ],
@@ -955,7 +980,7 @@ class _IdeShellState extends State<IdeShell> {
                     ? (focused ? Ide.accent : Ide.faint)
                     : Colors.transparent,
                 width: 1.5),
-            right: const BorderSide(color: Ide.lineSoft),
+            right: BorderSide(color: Ide.lineSoft),
           ),
         ),
         child: Row(
@@ -968,17 +993,17 @@ class _IdeShellState extends State<IdeShell> {
             ),
             const SizedBox(width: 7),
             Text(tab.label,
-                style: Ide.uiSize(12.5, color: active ? Colors.white : Ide.muted)),
+                style: Ide.uiSize(12.5, color: active ? Ide.bright : Ide.muted)),
             const SizedBox(width: 5),
             if (dirty)
               Container(
                 width: 8, height: 8,
-                decoration: const BoxDecoration(color: Ide.amber, shape: BoxShape.circle),
+                decoration: BoxDecoration(color: Ide.amber, shape: BoxShape.circle),
               )
             else
               GestureDetector(
                 onTap: () => ide.closeTab(tab, group: group),
-                child: const Icon(Icons.close, size: 14, color: Ide.faint),
+                child: Icon(Icons.close, size: 14, color: Ide.faint),
               ),
             const SizedBox(width: 4),
           ],
@@ -996,7 +1021,7 @@ class _IdeShellState extends State<IdeShell> {
       child: Row(
         children: [
           Text(ide.projectName, style: Ide.uiSize(11.5, color: Ide.faint)),
-          const Icon(Icons.chevron_right, size: 13, color: Ide.faint),
+          Icon(Icons.chevron_right, size: 13, color: Ide.faint),
           Text(tab.label, style: Ide.uiSize(11.5, color: Ide.muted)),
           const Spacer(),
           if (ide.compiling)
@@ -1010,7 +1035,7 @@ class _IdeShellState extends State<IdeShell> {
           const SizedBox(width: 10),
           IconButton(
             tooltip: 'Compile (node)',
-            icon: const Icon(Icons.build_outlined, size: 15, color: Ide.muted),
+            icon: Icon(Icons.build_outlined, size: 15, color: Ide.muted),
             onPressed: () => ide.compile(_ctrl),
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(),
@@ -1018,7 +1043,7 @@ class _IdeShellState extends State<IdeShell> {
           const SizedBox(width: 8),
           IconButton(
             tooltip: 'Deploy…',
-            icon: const Icon(Icons.rocket_launch_outlined, size: 15, color: Ide.muted),
+            icon: Icon(Icons.rocket_launch_outlined, size: 15, color: Ide.muted),
             onPressed: ide.compileResult == null ? null : _deployFlow,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(),
@@ -1042,6 +1067,8 @@ class _IdeShellState extends State<IdeShell> {
             ? Center(child: Text('Starting the Studio Bridge…', style: Ide.uiSize(13, color: Ide.faint)))
             : AiTab(ide: ide, bridge: _bridge!, settings: _aiSettings!, engine: _engine!),
         'wallet' => const WalletTab(),
+        'settings' =>
+          SettingsTab(settings: _ideSettings, onChanged: _applySettings),
         _ => WelcomeTab(
             ide: ide,
             onOpenProject: _openProjectFlow,
@@ -1055,6 +1082,9 @@ class _IdeShellState extends State<IdeShell> {
       controller: ide.editorFor(tab.id),
       onCursor: ide.setCursor,
       diagnosticLines: ide.diagnosticLinesFor(tab.id),
+      fontSize: _ideSettings.editorFontSize,
+      tabSize: _ideSettings.tabSize,
+      wordWrap: _ideSettings.wordWrap,
     );
   }
 
@@ -1071,7 +1101,7 @@ class _IdeShellState extends State<IdeShell> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(label.toUpperCase(),
-                  style: Ide.uiSize(11, color: active ? Colors.white : Ide.muted, weight: FontWeight.w600)
+                  style: Ide.uiSize(11, color: active ? Ide.bright : Ide.muted, weight: FontWeight.w600)
                       .copyWith(letterSpacing: 0.8)),
               if (badge > 0) ...[
                 const SizedBox(width: 5),
@@ -1089,7 +1119,7 @@ class _IdeShellState extends State<IdeShell> {
 
     return Container(
       height: 208,
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: Ide.panel,
         border: Border(top: BorderSide(color: Ide.line)),
       ),
@@ -1106,7 +1136,7 @@ class _IdeShellState extends State<IdeShell> {
               if (ide.panelTab == PanelTab.output)
                 PopupMenuButton<String>(
                   tooltip: 'Output channel',
-                  color: const Color(0xFF25252F),
+                  color: Ide.raised,
                   initialValue: ide.outputChannel,
                   onSelected: (c) => setState(() => ide.outputChannel = c),
                   itemBuilder: (_) => [
@@ -1120,7 +1150,7 @@ class _IdeShellState extends State<IdeShell> {
                 ),
               IconButton(
                 tooltip: 'Close panel (Ctrl+J)',
-                icon: const Icon(Icons.close, size: 15, color: Ide.muted),
+                icon: Icon(Icons.close, size: 15, color: Ide.muted),
                 onPressed: () => setState(() => ide.panelVisible = false),
               ),
             ],
@@ -1144,9 +1174,9 @@ class _IdeShellState extends State<IdeShell> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF25252F),
+        backgroundColor: Ide.raised,
         title: Text('Retry saved transaction?',
-            style: Ide.uiSize(17, color: Colors.white, weight: FontWeight.w600)),
+            style: Ide.uiSize(17, color: Ide.bright, weight: FontWeight.w600)),
         content: Text(
             '${entry.label}\nNetwork: ${entry.network}\n'
             'Wallet: ${entry.walletAddress}\n'
@@ -1246,7 +1276,7 @@ class _IdeShellState extends State<IdeShell> {
                             ),
                           IconButton(
                             tooltip: 'Remove',
-                            icon: const Icon(Icons.close, size: 14, color: Ide.muted),
+                            icon: Icon(Icons.close, size: 14, color: Ide.muted),
                             onPressed: () => ide.removeQueuedTx(e.id),
                           ),
                         ],
@@ -1290,7 +1320,7 @@ class _IdeShellState extends State<IdeShell> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.error_outline, size: 14, color: Ide.red),
+                Icon(Icons.error_outline, size: 14, color: Ide.red),
                 const SizedBox(width: 8),
                 Expanded(child: Text(p, style: Ide.monoSize(12, color: Ide.text))),
               ],
@@ -1306,7 +1336,7 @@ class _IdeShellState extends State<IdeShell> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.error_outline, size: 14, color: Ide.red),
+          Icon(Icons.error_outline, size: 14, color: Ide.red),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1350,7 +1380,7 @@ class _IdeShellState extends State<IdeShell> {
     final storage = program?['storage'];
     return Container(
       width: 264,
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: Ide.side,
         border: Border(left: BorderSide(color: Ide.lineSoft)),
       ),
@@ -1371,7 +1401,7 @@ class _IdeShellState extends State<IdeShell> {
                     hintText: 'program address (oct…)',
                     hintStyle: Ide.monoSize(11.5, color: Ide.faint),
                     filled: true,
-                    fillColor: const Color(0xFF23232F),
+                    fillColor: Ide.field,
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(7), borderSide: BorderSide.none),
                     contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                     isCollapsed: true,
@@ -1621,7 +1651,7 @@ class _ConsolePanelState extends State<_ConsolePanel> {
           ),
         ),
         Container(
-          decoration: const BoxDecoration(border: Border(top: BorderSide(color: Ide.lineSoft))),
+          decoration: BoxDecoration(border: Border(top: BorderSide(color: Ide.lineSoft))),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           child: Row(
             children: [
@@ -1707,7 +1737,7 @@ class _SearchViewState extends State<_SearchView> {
               hintText: 'Search in project files',
               hintStyle: Ide.uiSize(13, color: Ide.faint),
               filled: true,
-              fillColor: const Color(0xFF23232F),
+              fillColor: Ide.field,
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(7),
                   borderSide: BorderSide.none),

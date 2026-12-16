@@ -33,6 +33,7 @@ class IdeTab {
     'docs',
     'ai',
     'wallet',
+    'settings',
   };
 
   String get label => special
@@ -46,6 +47,7 @@ class IdeTab {
           'docs': 'Documentation',
           'ai': 'AI Assistant',
           'wallet': 'Wallet',
+          'settings': 'Settings',
         }[id]!
       : id.split('/').last;
 
@@ -249,9 +251,22 @@ class IdeController extends ChangeNotifier {
     scheduleDiagnostics();
   }
 
+  /// Settings: auto-save the project shortly after edits stop.
+  /// Only once the project has been saved (or opened) at least
+  /// once — a fresh template never writes itself to disk.
+  bool autoSaveEnabled = false;
+  bool _projectSavedOnce = false;
+  Timer? _autoSaveTimer;
+
   void _onEditorChanged(String path) {
     notifyListeners();
     if (path.endsWith('.aml')) scheduleDiagnostics();
+    if (autoSaveEnabled && _projectSavedOnce) {
+      _autoSaveTimer?.cancel();
+      _autoSaveTimer = Timer(const Duration(milliseconds: 1500), () {
+        if (anyDirty) saveProject();
+      });
+    }
   }
 
   void scheduleDiagnostics() {
@@ -629,6 +644,8 @@ class IdeController extends ChangeNotifier {
     splitTabs.clear();
     splitActiveTab = null;
     focusedGroup = 0;
+    _projectSavedOnce = false;
+    _autoSaveTimer?.cancel();
     tabs
       ..clear()
       ..add(const IdeTab.special('welcome'));
@@ -669,6 +686,7 @@ class IdeController extends ChangeNotifier {
     final dir = _projectsDir;
     await dir.create(recursive: true);
     final file = File('${dir.path}/$projectName.json');
+    _projectSavedOnce = true;
     await file.writeAsString(jsonEncode({
       'name': projectName,
       'main': mainPath,
@@ -703,6 +721,7 @@ class IdeController extends ChangeNotifier {
       files,
     );
     restoreSplitState(decoded['split']);
+    _projectSavedOnce = true;
     log('Studio', 'Project "$projectName" opened.');
   }
 

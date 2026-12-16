@@ -37,7 +37,7 @@ class _PrivacyTabState extends State<PrivacyTab> {
         hintText: hint,
         hintStyle: Ide.uiSize(13, color: Ide.faint),
         filled: true,
-        fillColor: const Color(0xFF23232F),
+        fillColor: Ide.field,
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(9),
             borderSide: BorderSide.none),
@@ -72,7 +72,7 @@ class _PrivacyTabState extends State<PrivacyTab> {
               ),
               const SizedBox(width: 12),
               Text(title,
-                  style: Ide.uiSize(17, color: Colors.white, weight: FontWeight.w700)),
+                  style: Ide.uiSize(17, color: Ide.bright, weight: FontWeight.w700)),
             ],
           ),
           const SizedBox(height: 14),
@@ -119,7 +119,7 @@ class _PrivacyTabState extends State<PrivacyTab> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Privacy tools',
-                style: Ide.uiSize(26, color: Colors.white, weight: FontWeight.w700)),
+                style: Ide.uiSize(26, color: Ide.bright, weight: FontWeight.w700)),
             const SizedBox(height: 4),
             Text(
                 'Encrypt, decrypt and claim stealth transfers — PVAC runs '
@@ -178,7 +178,7 @@ class _PrivacyTabState extends State<PrivacyTab> {
                       children: [
                         Text(
                             'Encrypted ${ctrl.encryptedBalance.toStringAsFixed(2)} OCT',
-                            style: Ide.uiSize(15, color: Colors.white, weight: FontWeight.w600)),
+                            style: Ide.uiSize(15, color: Ide.bright, weight: FontWeight.w600)),
                         const SizedBox(height: 12),
                         TextField(
                           controller: _decAmount,
@@ -255,7 +255,7 @@ class _PrivacyTabState extends State<PrivacyTab> {
                       margin: const EdgeInsets.only(top: 10),
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF14141B),
+                        color: Ide.bg,
                         borderRadius: BorderRadius.circular(9),
                         border: Border.all(color: Ide.lineSoft),
                       ),

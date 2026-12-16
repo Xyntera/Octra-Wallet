@@ -89,7 +89,7 @@ class _PaletteOverlayState extends State<PaletteOverlay> {
               width: 620,
               margin: const EdgeInsets.only(top: 42),
               decoration: BoxDecoration(
-                color: const Color(0xFF25252F),
+                color: Ide.raised,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: Ide.line),
                 boxShadow: const [
@@ -145,7 +145,7 @@ class _PaletteOverlayState extends State<PaletteOverlay> {
                                       Expanded(
                                         child: Text(item.title,
                                             style: Ide.uiSize(13.5,
-                                                color: sel ? Colors.white : Ide.text),
+                                                color: sel ? Ide.bright : Ide.text),
                                             overflow: TextOverflow.ellipsis),
                                       ),
                                       if (item.subtitle != null)

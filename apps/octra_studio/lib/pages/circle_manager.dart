@@ -163,11 +163,11 @@ class _CircleManagerPageState extends State<CircleManagerPage> {
         backgroundColor: Ide.side,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: Ide.lineSoft),
+          side: BorderSide(color: Ide.lineSoft),
         ),
         title: Text('Replace asset? (dry run)',
             style: Ide.uiSize(16,
-                color: Colors.white, weight: FontWeight.w700)),
+                color: Ide.bright, weight: FontWeight.w700)),
         content: Text(
             'Circle: $id\n'
             'Path: $path\n'
@@ -224,7 +224,7 @@ class _CircleManagerPageState extends State<CircleManagerPage> {
         hintText: hint,
         hintStyle: Ide.uiSize(13, color: Ide.faint),
         filled: true,
-        fillColor: const Color(0xFF23232F),
+        fillColor: Ide.field,
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(9),
             borderSide: BorderSide.none),
@@ -272,7 +272,7 @@ class _CircleManagerPageState extends State<CircleManagerPage> {
               const SizedBox(width: 12),
               Text(title,
                   style: Ide.uiSize(17,
-                      color: Colors.white, weight: FontWeight.w700)),
+                      color: Ide.bright, weight: FontWeight.w700)),
             ],
           ),
           const SizedBox(height: 14),
@@ -294,7 +294,7 @@ class _CircleManagerPageState extends State<CircleManagerPage> {
           children: [
             Text('Circle Manager',
                 style: Ide.uiSize(26,
-                    color: Colors.white, weight: FontWeight.w700)),
+                    color: Ide.bright, weight: FontWeight.w700)),
             const SizedBox(height: 4),
             Text(
               'Open circles that already exist, inspect their assets, '
@@ -331,7 +331,7 @@ class _CircleManagerPageState extends State<CircleManagerPage> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF14141B),
+                        color: Ide.bg,
                         borderRadius: BorderRadius.circular(9),
                         border: Border.all(color: Ide.lineSoft),
                       ),

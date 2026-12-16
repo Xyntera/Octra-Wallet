@@ -26,7 +26,7 @@ class WelcomeTab extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('OctraStudio',
-                style: Ide.uiSize(40, weight: FontWeight.w300, color: Colors.white)),
+                style: Ide.uiSize(40, weight: FontWeight.w300, color: Ide.bright)),
             const SizedBox(height: 6),
             Text('The developer studio for the Octra Network',
                 style: Ide.uiSize(16, color: Ide.muted)),
@@ -66,18 +66,18 @@ class WelcomeTab extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Start', style: Ide.uiSize(15, color: Colors.white, weight: FontWeight.w600)),
+        Text('Start', style: Ide.uiSize(15, color: Ide.bright, weight: FontWeight.w600)),
         const SizedBox(height: 8),
         _link('New Project', Icons.create_new_folder_outlined, ide.newProject),
         _link('Open Project…', Icons.folder_open_outlined, onOpenProject),
         const SizedBox(height: 18),
-        Text('Templates', style: Ide.uiSize(15, color: Colors.white, weight: FontWeight.w600)),
+        Text('Templates', style: Ide.uiSize(15, color: Ide.bright, weight: FontWeight.w600)),
         const SizedBox(height: 8),
         for (final name in IdeController.templates.keys)
           _link('New from "$name" template', Icons.description_outlined,
               () => ide.loadTemplate(name)),
         const SizedBox(height: 18),
-        Text('Recent projects', style: Ide.uiSize(15, color: Colors.white, weight: FontWeight.w600)),
+        Text('Recent projects', style: Ide.uiSize(15, color: Ide.bright, weight: FontWeight.w600)),
         const SizedBox(height: 8),
         FutureBuilder<List<String>>(
           future: ide.savedProjectNames(),
@@ -116,7 +116,7 @@ class WelcomeTab extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: Ide.uiSize(13.5, color: Colors.white, weight: FontWeight.w600)),
+              Text(title, style: Ide.uiSize(13.5, color: Ide.bright, weight: FontWeight.w600)),
               const SizedBox(height: 3),
               Text(desc, style: Ide.uiSize(12.5, color: Ide.muted)),
             ],
@@ -128,7 +128,7 @@ class WelcomeTab extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Get started', style: Ide.uiSize(15, color: Colors.white, weight: FontWeight.w600)),
+        Text('Get started', style: Ide.uiSize(15, color: Ide.bright, weight: FontWeight.w600)),
         const SizedBox(height: 10),
         row('Build your first token',
             'Load the token template, compile it on the node, deploy to devnet.',

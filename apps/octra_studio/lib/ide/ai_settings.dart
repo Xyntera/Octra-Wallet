@@ -61,14 +61,22 @@ class AiSettings {
 
   Future<void> save() async {
     try {
-      await _file.writeAsString(jsonEncode({
+      // Merge into the shared file so the workbench preferences
+      // under the `ide` key (see ide_settings.dart) survive.
+      var root = <String, dynamic>{};
+      if (await _file.exists()) {
+        final decoded = jsonDecode(await _file.readAsString());
+        if (decoded is Map<String, dynamic>) root = decoded;
+      }
+      root.addAll({
         'provider': provider,
         'apiKey': apiKey,
         'model': model,
         'endpoint': endpoint,
         'bridgeToken': bridgeToken,
         'bridgeRemote': bridgeRemote,
-      }));
+      });
+      await _file.writeAsString(jsonEncode(root));
     } catch (_) {}
   }
 

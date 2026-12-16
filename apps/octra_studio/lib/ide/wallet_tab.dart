@@ -41,7 +41,7 @@ class _WalletTabState extends State<WalletTab> {
         hintText: hint,
         hintStyle: Ide.uiSize(13, color: Ide.faint),
         filled: true,
-        fillColor: const Color(0xFF23232F),
+        fillColor: Ide.field,
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(9),
             borderSide: BorderSide.none),
@@ -80,7 +80,7 @@ class _WalletTabState extends State<WalletTab> {
               Expanded(
                 child: Text(title,
                     style: Ide.uiSize(17,
-                        color: Colors.white, weight: FontWeight.w700)),
+                        color: Ide.bright, weight: FontWeight.w700)),
               ),
               if (trailing != null) trailing,
             ],
@@ -204,7 +204,7 @@ class _WalletTabState extends State<WalletTab> {
                     children: [
                       Text('Wallet',
                           style: Ide.uiSize(26,
-                              color: Colors.white, weight: FontWeight.w700)),
+                              color: Ide.bright, weight: FontWeight.w700)),
                       const SizedBox(height: 4),
                       Text(
                           'Accounts, balances and transfers — the wallet core, '
@@ -295,7 +295,7 @@ class _WalletTabState extends State<WalletTab> {
               IconButton(
                 tooltip: 'Copy address',
                 onPressed: () => _copy(wallet.address, 'Address copied'),
-                icon: const Icon(Icons.copy, size: 15, color: Ide.muted),
+                icon: Icon(Icons.copy, size: 15, color: Ide.muted),
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
               ),
@@ -324,7 +324,7 @@ class _WalletTabState extends State<WalletTab> {
           ],
           const SizedBox(height: 18),
           Text(_fmt(ctrl.publicBalance),
-              style: Ide.uiSize(30, color: Colors.white, weight: FontWeight.w700)),
+              style: Ide.uiSize(30, color: Ide.bright, weight: FontWeight.w700)),
           Text('OCT · public balance',
               style: Ide.uiSize(12, color: Ide.faint)),
           const SizedBox(height: 14),
@@ -332,11 +332,11 @@ class _WalletTabState extends State<WalletTab> {
           const SizedBox(height: 14),
           Row(
             children: [
-              const Icon(Icons.lock_outline, size: 15, color: Ide.violet),
+              Icon(Icons.lock_outline, size: 15, color: Ide.violet),
               const SizedBox(width: 8),
               Text('${_fmt(ctrl.encryptedBalance)} OCT',
                   style: Ide.uiSize(14,
-                      color: Colors.white, weight: FontWeight.w600)),
+                      color: Ide.bright, weight: FontWeight.w600)),
               const SizedBox(width: 8),
               Text('private (encrypted) balance',
                   style: Ide.uiSize(12, color: Ide.faint)),
@@ -365,7 +365,7 @@ class _WalletTabState extends State<WalletTab> {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFF14141B),
+              color: Ide.bg,
               borderRadius: BorderRadius.circular(9),
               border: Border.all(color: Ide.lineSoft),
             ),
@@ -453,7 +453,7 @@ class _WalletTabState extends State<WalletTab> {
               decoration: BoxDecoration(
                 color: ctrl.currentWallet?.address == w.address
                     ? Ide.selection
-                    : const Color(0xFF14141B),
+                    : Ide.bg,
                 borderRadius: BorderRadius.circular(9),
                 border: Border.all(color: Ide.lineSoft),
               ),
@@ -464,7 +464,7 @@ class _WalletTabState extends State<WalletTab> {
                   backgroundColor: Ide.violet.withValues(alpha: 0.35),
                   child: Text(
                       (w.name.isNotEmpty ? w.name[0] : 'W').toUpperCase(),
-                      style: Ide.uiSize(11, color: Colors.white)),
+                      style: Ide.uiSize(11, color: Ide.bright)),
                 ),
                 title: Text(w.name, style: Ide.uiSize(13)),
                 subtitle: Text(_short(w.address),
@@ -473,7 +473,7 @@ class _WalletTabState extends State<WalletTab> {
                     ? Text('WATCH',
                         style: Ide.uiSize(9.5, color: Ide.amber))
                     : (ctrl.currentWallet?.address == w.address
-                        ? const Icon(Icons.check, size: 15, color: Ide.green)
+                        ? Icon(Icons.check, size: 15, color: Ide.green)
                         : null),
                 onTap: () => ctrl.selectWallet(w),
               ),

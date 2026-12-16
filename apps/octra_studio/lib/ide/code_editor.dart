@@ -42,19 +42,19 @@ class AmlController extends TextEditingController {
       final tok = m.group(0)!;
       Color color;
       if (m.group(1) != null) {
-        color = const Color(0xFF6A737D);
+        color = Ide.palette.synComment;
       } else if (m.group(2) != null) {
-        color = const Color(0xFFCE9178);
+        color = Ide.palette.synString;
       } else if (m.group(3) != null) {
-        color = const Color(0xFFB5CEA8);
+        color = Ide.palette.synNumber;
       } else if (_keywords.contains(tok)) {
-        color = const Color(0xFFC792EA);
+        color = Ide.palette.synKeyword;
       } else if (_types.contains(tok)) {
-        color = const Color(0xFF82AAFF);
+        color = Ide.palette.synType;
       } else {
         // Function call: identifier followed by '('.
         final after = m.end < text.length ? text[m.end] : '';
-        color = after == '(' ? const Color(0xFFFFCB6B) : base.color!;
+        color = after == '(' ? Ide.palette.synCall : base.color!;
       }
       spans.add(TextSpan(
           text: tok,
@@ -82,11 +82,23 @@ class CodeEditor extends StatefulWidget {
   /// 1-based lines carrying a live-compile diagnostic; rendered
   /// as a red gutter marker + red line number.
   final Set<int> diagnosticLines;
+
+  /// Editor preferences from Settings. [fontSize] is the base
+  /// size (Ctrl+= zoom adjusts from there until it changes in
+  /// Settings again); [tabSize] is spaces per indent level;
+  /// [wordWrap] off gives horizontal scrolling instead of
+  /// wrapped lines.
+  final double fontSize;
+  final int tabSize;
+  final bool wordWrap;
   const CodeEditor({
     super.key,
     required this.controller,
     this.onCursor,
     this.diagnosticLines = const {},
+    this.fontSize = 13,
+    this.tabSize = 2,
+    this.wordWrap = true,
   });
 
   @override
@@ -112,8 +124,15 @@ class CodeEditorState extends State<CodeEditor> {
   @override
   void initState() {
     super.initState();
+    _fontSize = widget.fontSize;
     _vScroll.addListener(_syncGutter);
     _c.addListener(_onChange);
+  }
+
+  @override
+  void didUpdateWidget(CodeEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.fontSize != widget.fontSize) _fontSize = widget.fontSize;
   }
 
   @override
@@ -167,7 +186,7 @@ class CodeEditorState extends State<CodeEditor> {
     setState(() => _fontSize = (_fontSize + delta).clamp(10, 22));
   }
 
-  void resetZoom() => setState(() => _fontSize = 13);
+  void resetZoom() => setState(() => _fontSize = widget.fontSize);
 
   void goToLine(int line) {
     final lines = _c.text.split('\n');
@@ -281,12 +300,14 @@ class CodeEditorState extends State<CodeEditor> {
     if (key == LogicalKeyboardKey.tab) {
       final shift = HardwareKeyboard.instance.isShiftPressed;
       if (!shift && sel.isCollapsed) {
-        _setText(text.replaceRange(sel.start, sel.end, '  '), sel.start + 2);
+        final indent = ' ' * widget.tabSize;
+        _setText(text.replaceRange(sel.start, sel.end, indent),
+            sel.start + indent.length);
       } else {
-        // Dedent the cursor's line by up to two spaces.
+        // Dedent the cursor's line by up to one indent level.
         final lineStart = text.lastIndexOf('\n', sel.start - 1) + 1;
         var remove = 0;
-        while (remove < 2 &&
+        while (remove < widget.tabSize &&
             lineStart + remove < text.length &&
             text[lineStart + remove] == ' ') {
           remove++;
@@ -305,7 +326,8 @@ class CodeEditorState extends State<CodeEditor> {
           : text.lastIndexOf('\n', sel.start - 1) + 1;
       final lineUpTo = text.substring(lineStart, sel.start);
       final indent = RegExp(r'^[ ]*').firstMatch(lineUpTo)?.group(0) ?? '';
-      final extra = lineUpTo.trimRight().endsWith('{') ? '  ' : '';
+      final extra =
+          lineUpTo.trimRight().endsWith('{') ? ' ' * widget.tabSize : '';
       final insert = '\n$indent$extra';
       _setText(text.replaceRange(sel.start, sel.end, insert),
           sel.start + insert.length);
@@ -393,7 +415,7 @@ class CodeEditorState extends State<CodeEditor> {
                             width: 6,
                             height: 6,
                             margin: const EdgeInsets.only(right: 4),
-                            decoration: const BoxDecoration(
+                            decoration: BoxDecoration(
                               color: Ide.red,
                               shape: BoxShape.circle,
                             ),
@@ -416,21 +438,7 @@ class CodeEditorState extends State<CodeEditor> {
               Expanded(
                 child: Focus(
                   onKeyEvent: _onEditorKey,
-                  child: TextField(
-                    controller: _c,
-                    scrollController: _vScroll,
-                    maxLines: null,
-                    expands: true,
-                    keyboardType: TextInputType.multiline,
-                    style: style,
-                    cursorColor: Ide.accent,
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      filled: false,
-                      contentPadding: EdgeInsets.fromLTRB(14, 12, 16, 24),
-                      isCollapsed: true,
-                    ),
-                  ),
+                  child: _textField(style),
                 ),
               ),
             ],
@@ -438,6 +446,33 @@ class CodeEditorState extends State<CodeEditor> {
           if (_findVisible) _findBar(),
         ],
       ),
+    );
+  }
+
+  Widget _textField(TextStyle style) {
+    final field = TextField(
+      controller: _c,
+      scrollController: _vScroll,
+      maxLines: null,
+      expands: true,
+      keyboardType: TextInputType.multiline,
+      style: style,
+      cursorColor: Ide.accent,
+      decoration: const InputDecoration(
+        border: InputBorder.none,
+        filled: false,
+        contentPadding: EdgeInsets.fromLTRB(14, 12, 16, 24),
+        isCollapsed: true,
+      ),
+    );
+    if (widget.wordWrap) return field;
+    // No wrap: TextField has no softWrap switch, so give it a
+    // wide canvas inside a horizontal scroll view. Lines scroll
+    // sideways instead of wrapping (lines beyond the canvas
+    // width still wrap at its edge).
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: SizedBox(width: 4000, child: field),
     );
   }
 
@@ -456,7 +491,7 @@ class CodeEditorState extends State<CodeEditor> {
           hintText: hint,
           hintStyle: Ide.uiSize(12, color: Ide.faint),
           filled: true,
-          fillColor: const Color(0xFF2A2A38),
+          fillColor: Ide.fieldAlt,
           border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(5),
               borderSide: BorderSide.none),
@@ -471,7 +506,7 @@ class CodeEditorState extends State<CodeEditor> {
         width: 380,
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          color: const Color(0xFF25252F),
+          color: Ide.raised,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: Ide.line),
           boxShadow: const [

@@ -55,7 +55,7 @@ class _DevToolsTabState extends State<DevToolsTab> {
         hintText: hint,
         hintStyle: Ide.uiSize(13, color: Ide.faint),
         filled: true,
-        fillColor: const Color(0xFF23232F),
+        fillColor: Ide.field,
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(9),
             borderSide: BorderSide.none),
@@ -102,7 +102,7 @@ class _DevToolsTabState extends State<DevToolsTab> {
                   children: [
                     Text(title,
                         style: Ide.uiSize(17,
-                            color: Colors.white, weight: FontWeight.w700)),
+                            color: Ide.bright, weight: FontWeight.w700)),
                     Text(sub, style: Ide.uiSize(12.5, color: Ide.faint)),
                   ],
                 ),
@@ -184,7 +184,7 @@ class _DevToolsTabState extends State<DevToolsTab> {
         backgroundColor: Ide.side,
         title: Text('Submit program call?',
             style:
-                Ide.uiSize(16, color: Colors.white, weight: FontWeight.w600)),
+                Ide.uiSize(16, color: Ide.bright, weight: FontWeight.w600)),
         content: Text(
             'Method "$method" on $target will be signed and '
             'submitted on ${_ctrl.isDevnetSync ? 'devnet' : 'mainnet'} '
@@ -241,7 +241,7 @@ class _DevToolsTabState extends State<DevToolsTab> {
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: const Color(0xFF14141B),
+            color: Ide.bg,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: Ide.lineSoft),
           ),
@@ -281,7 +281,7 @@ class _DevToolsTabState extends State<DevToolsTab> {
               backgroundColor: WidgetStateProperty.resolveWith((states) =>
                   states.contains(WidgetState.selected)
                       ? Ide.accent
-                      : const Color(0xFF23232F)),
+                      : Ide.field),
               foregroundColor: WidgetStateProperty.all(Colors.white),
               textStyle: WidgetStateProperty.all(Ide.uiSize(13)),
             ),
@@ -446,7 +446,7 @@ class _DevToolsTabState extends State<DevToolsTab> {
           children: [
             Text('Developer Tools',
                 style: Ide.uiSize(26,
-                    color: Colors.white, weight: FontWeight.w700)),
+                    color: Ide.bright, weight: FontWeight.w700)),
             const SizedBox(height: 4),
             Text(
                 'Program console, transaction inspector, PVAC migration '
@@ -470,7 +470,7 @@ class _DevToolsTabState extends State<DevToolsTab> {
                 backgroundColor: WidgetStateProperty.resolveWith((states) =>
                     states.contains(WidgetState.selected)
                         ? Ide.accent
-                        : const Color(0xFF23232F)),
+                        : Ide.field),
                 foregroundColor: WidgetStateProperty.all(Colors.white),
                 textStyle: WidgetStateProperty.all(Ide.uiSize(13)),
               ),
@@ -570,13 +570,13 @@ class _NodePanelState extends State<_NodePanel> {
                 decoration: BoxDecoration(
                     color: Ide.green.withValues(alpha: 0.25),
                     borderRadius: BorderRadius.circular(10)),
-                child: const Icon(Icons.dns_outlined,
-                    size: 19, color: Colors.white),
+                child: Icon(Icons.dns_outlined,
+                    size: 19, color: Ide.bright),
               ),
               const SizedBox(width: 12),
               Text('Node endpoint',
                   style: Ide.uiSize(17,
-                      color: Colors.white, weight: FontWeight.w700)),
+                      color: Ide.bright, weight: FontWeight.w700)),
             ],
           ),
           const SizedBox(height: 14),
@@ -591,7 +591,7 @@ class _NodePanelState extends State<_NodePanel> {
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: const Color(0xFF14141B),
+                color: Ide.bg,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
                   color: url == current ? Ide.accent : Ide.lineSoft,

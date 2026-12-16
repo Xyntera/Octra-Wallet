@@ -119,7 +119,7 @@ class _DocsTabState extends State<DocsTab> {
         children: [
           Container(
             width: 220,
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               border: Border(right: BorderSide(color: Ide.lineSoft)),
             ),
             child: ListView(
@@ -145,7 +145,7 @@ class _DocsTabState extends State<DocsTab> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(page.title,
-                      style: Ide.uiSize(26, color: Colors.white, weight: FontWeight.w700)),
+                      style: Ide.uiSize(26, color: Ide.bright, weight: FontWeight.w700)),
                   const SizedBox(height: 18),
                   for (final b in page.blocks) _block(b),
                 ],
@@ -163,7 +163,7 @@ class _DocsTabState extends State<DocsTab> {
         return Padding(
           padding: const EdgeInsets.only(top: 20, bottom: 8),
           child: Text(b.$2,
-              style: Ide.uiSize(16, color: Colors.white, weight: FontWeight.w600)),
+              style: Ide.uiSize(16, color: Ide.bright, weight: FontWeight.w600)),
         );
       case 'code':
         return Container(
@@ -171,7 +171,7 @@ class _DocsTabState extends State<DocsTab> {
           margin: const EdgeInsets.symmetric(vertical: 8),
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: const Color(0xFF1B1B26),
+            color: Ide.side,
             borderRadius: BorderRadius.circular(9),
             border: Border.all(color: Ide.lineSoft),
           ),

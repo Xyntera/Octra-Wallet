@@ -15,6 +15,7 @@ import 'native/pvac_worker.dart';
 import 'rpc.dart';
 import 'models.dart';
 import 'utils/derivation.dart' as crypto_utils;
+import 'utils/circle_bridge_policy.dart';
 import 'utils/circle_sealed.dart';
 import 'utils/ed25519.dart';
 import 'utils/eth_address.dart';
@@ -1561,6 +1562,60 @@ class WalletController extends ChangeNotifier {
     } catch (_) {
       throw StateError(err);
     }
+  }
+
+  /// One read-only circle-runtime bridge read (see
+  /// circle_bridge_policy.dart for the spec table). The public RPC
+  /// is tried first; on refusal, and only when a signing wallet is
+  /// loaded, the wallet-signed Auth variant is used with upstream's
+  /// exact op/subject framing. The caller (circle browser) must
+  /// already have obtained the user's per-circle read grant.
+  /// Returns the node result verbatim as a JSON object; scalar/list
+  /// results are wrapped so the bridge always replies with a map.
+  Future<Map<String, dynamic>> fetchCircleBridgeRead(
+      String circleId, CircleBridgeReadSpec spec,
+      Map<String, dynamic> payload) async {
+    spec.validate(payload);
+    final params = spec.params(circleId, payload);
+    var res = await rpc.rpcCall(spec.publicRpc, params);
+    var err = rpc.rpcError(res);
+    final wallet = currentWallet;
+    if (err != null && wallet != null && !wallet.watchOnly) {
+      final auth =
+          await _circleReadAuth(spec.authOp, circleId, spec.subject(payload));
+      final authRes =
+          await rpc.rpcCall(spec.authRpc, [...params, ...auth]);
+      if (rpc.rpcError(authRes) == null) {
+        res = authRes;
+        err = null;
+      }
+    }
+    if (err != null) throw StateError(err);
+    final result = rpc.rpcResult(res);
+    if (result is Map) return Map<String, dynamic>.from(result);
+    return {'result': result};
+  }
+
+  /// Public keys for the `wallet.keys` bridge read: address,
+  /// Ed25519 public key and stealth view public key. The native
+  /// derive op also returns the view *private* key; it is dropped
+  /// here and never crosses to the circle page.
+  Future<Map<String, dynamic>> fetchBridgeWalletKeys() async {
+    final wallet = currentWallet;
+    if (wallet == null || wallet.watchOnly) {
+      throw StateError('No signing wallet loaded.');
+    }
+    final derived = await pvacWorker.deriveViewKeypair(
+        privateKeyBase64: wallet.privateKeyBase64);
+    final viewPub = derived['view_public_key_b64']?.toString() ?? '';
+    if (viewPub.isEmpty) {
+      throw StateError('View public key unavailable.');
+    }
+    return {
+      'address': wallet.address,
+      'public_key': await _walletPublicKeyBase64(wallet),
+      'view_pubkey': viewPub,
+    };
   }
 
   /// Program info for a circle; null when the node does not serve it.

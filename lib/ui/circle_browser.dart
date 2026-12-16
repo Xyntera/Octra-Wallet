@@ -8,6 +8,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../circle_server.dart';
+import '../utils/circle_bridge_policy.dart';
 import '../wallet.dart';
 import 'brand.dart';
 
@@ -61,7 +62,7 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
   // session (mirrors webcli's ensureBridgeGrant). Keys are
   // '<circleId>:<scope>'; a grant is asked once, then reused until
   // this page is closed. Denied reads fail with webcli's refusal.
-  final Set<String> _readGrants = <String>{};
+  final Map<String, DateTime> _readGrants = {};
 
   // Windows WebView2 only: the shared environment with a writable
   // per-user data folder (see _webViewEnvironment).
@@ -161,49 +162,13 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
   /// `circle.context` and `circle.asset` are grant-free in webcli
   /// (ensureBridgeGrant returns early for them), and `program.call`
   /// keeps its own per-call native confirmation instead of a grant.
-  static String? _readScopeOf(String method) {
-    switch (method) {
-      case 'wallet.info':
-      case 'wallet.address':
-        return 'wallet.info';
-      case 'wallet.balance':
-        return 'wallet.balance';
-      case 'circle.info':
-        return 'circle.info';
-      case 'program.info':
-      case 'program.view':
-      case 'program.storage':
-        return 'program.read';
-      case 'object.list.read':
-      case 'object.refs.read':
-        return 'circle.read';
-      default:
-        return null;
-    }
-  }
+  static String? _readScopeOf(String method) =>
+      circleBridgeReadScopeOf(method);
 
   /// The consent text for a scope — webcli's bridgeGrantTextOf
   /// wording (static/circles.js), naming the circle by its URI.
-  static String _readGrantText(String cid, String scope) {
-    final uri = 'oct://$cid/';
-    switch (scope) {
-      case 'wallet.info':
-        return 'allow this circle to read the active wallet address '
-            'for this session?\n\n$uri';
-      case 'wallet.balance':
-        return 'allow this circle to read wallet balances for this '
-            'session?\n\n$uri';
-      case 'program.read':
-        return 'allow this circle to read onchain program state for '
-            'this session?\n\n$uri';
-      case 'circle.read':
-        return 'allow this circle to read low-level circle runtime '
-            'state for this session?\n\n$uri';
-      default:
-        return 'allow this circle to use runtime access method '
-            '$scope for this session?\n\n$uri';
-    }
-  }
+  static String _readGrantText(String cid, String scope) =>
+      circleBridgeGrantText(cid, scope);
 
   /// Mirrors webcli's ensureBridgeGrant: the first read of a scope
   /// for a circle asks the user once (serialized on the same chain
@@ -214,12 +179,20 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
   Future<void> _ensureReadGrant(String cid, String method) {
     final scope = _readScopeOf(method);
     if (scope == null) return Future.value();
-    final key = '$cid:$scope';
-    if (_readGrants.contains(key)) return Future.value();
+    // Bind the grant to the active wallet and expire it after
+    // five minutes, mirroring webcli's grant key + TTL: switching
+    // wallets mid-session must re-ask, never inherit consent.
+    final key = '$cid:$scope:${_ctrl.currentWallet?.address ?? ''}';
+    final until = _readGrants[key];
+    if (until != null && until.isAfter(DateTime.now())) {
+      return Future.value();
+    }
     final completer = Completer<void>();
     _confirmChain = _confirmChain.then((_) async {
       try {
-        if (!_readGrants.contains(key)) {
+        final grantedUntil = _readGrants[key];
+        if (grantedUntil == null ||
+            !grantedUntil.isAfter(DateTime.now())) {
           if (!mounted) throw StateError('Circle browser is closed.');
           final allowed = await showCupertinoDialog<bool>(
             context: context,
@@ -242,7 +215,8 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
           if (allowed != true) {
             throw StateError('runtime access denied: $method');
           }
-          _readGrants.add(key);
+          _readGrants[key] =
+              DateTime.now().add(const Duration(minutes: 5));
         }
         completer.complete();
       } catch (e) {
@@ -259,6 +233,9 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
     // grant for their scope; everything else (context, the
     // circle's own assets, program.call's own confirmation, the
     // unsupported publishing methods) flows as before.
+    // Reject malformed / target-overriding read payloads before
+    // bothering the user with a consent prompt.
+    circleBridgeReadSpecs[method]?.validate(payload);
     await _ensureReadGrant(cid, method);
     switch (method) {
       case 'circle.context':
@@ -293,12 +270,18 @@ class _CircleBrowserPageState extends State<CircleBrowserPage> {
       case 'object.list.read':
       case 'object.refs.read':
         return _bridgeObjectRefs(cid);
+      case 'wallet.keys':
+        return _ctrl.fetchBridgeWalletKeys();
       case 'circle.deploy':
       case 'circle.asset_plain':
         throw StateError('Publishing from inside a circle page is not '
             'supported yet — Circle Studio will handle creating and '
             'publishing circles.');
       default:
+        final spec = circleBridgeReadSpecs[method];
+        if (spec != null) {
+          return _ctrl.fetchCircleBridgeRead(cid, spec, payload);
+        }
         throw StateError('This circle asked for "$method", which this '
             'build does not support yet.');
     }

@@ -1081,3 +1081,46 @@ of the per-platform Rust build steps; results recorded in
 the release run. Release notes in
 docs/release-notes-v1.5.0-beta.5.md. Supersedes the
 beta.4 install/test.
+
+## 30. Circle bridge expansion: read-only runtime wave (2026-12-16)
+
+Inventory vs upstream webcli a9a6ce6: upstream advertises 75
+bridge methods; this build answered 12 (10 upstream + local
+circle.info / wallet.address). This wave adds 23 read-only
+methods — 22 circle-runtime reads (sealed slot/state ciphertext,
+slot/state policy + descriptor, balance/register cells, bindings
+and workflows, object detail/member/summary/members,
+transport/hfhe/key policy, outbox intent/claim/status, ingress
+packet) plus wallet.keys — for 35 answered methods (33 upstream
++ 2 local). New pure spec table lib/utils/circle_bridge_policy.dart
+mirrors webcli's method names, grant scopes (circle.read /
+circle.policy.read / wallet.keys), consent wording,
+required-field error shapes, node RPC names and signed-read
+op/subject framing. WalletController.fetchCircleBridgeRead tries
+the public RPC first, then the wallet-signed Auth variant on
+refusal (never for watch-only wallets). Payloads are validated
+before the consent prompt; circle_id/address target overrides
+are denied (page pinned to its opened circle). wallet.keys
+returns address + Ed25519 public key + stealth view *public*
+key only; the native derive op's view private key is dropped in
+the controller and never crosses the bridge. Grants are now
+bound to the active wallet address and expire after five
+minutes, mirroring webcli's grant key + TTL (previously
+session-long and wallet-agnostic).
+Deferred with reasons (43 incl. program.abi, which upstream
+itself disables): all signed writes (circle.deploy,
+circle.asset_plain, wallet.send, compute.request, *.put,
+object.* writes, key.grant/extend/revoke/erase, outbox.open,
+ingress.commit, relay.claim/cancel) — each needs per-call native
+confirmation UX at least as strong as program.call, not a
+grant-cached session approval, and is a separate design pass;
+the FHE surface (fhe.decrypt is plaintext disclosure; the rest
+need CPU/confirmation design — upstream grant-caches most, which
+we will not copy); the relay membrane (no equivalent local
+service in this app).
+Verified locally: flutter analyze clean (wallet), new
+test/circle_bridge_policy_test.dart 7/7 (scope grouping,
+deferred methods acquire no read scope, required-field errors,
+target-override denial, params/subject framing, grant text).
+NOT verified: live node responses for the new reads (no circle
+exercising them on devnet yet), on-device grant dialogs.

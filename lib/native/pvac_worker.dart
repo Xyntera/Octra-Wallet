@@ -48,6 +48,15 @@ class PvacWorker {
     }, timeout: const Duration(seconds: 240));
   }
 
+  Future<Map<String, dynamic>> deriveViewKeypair({
+    required String privateKeyBase64,
+  }) {
+    return _enqueue({
+      'op': 'derive_view_keypair',
+      'private_key_b64': privateKeyBase64,
+    }, timeout: const Duration(seconds: 45));
+  }
+
   Future<Map<String, dynamic>> fheDecrypt({
     required String privateKeyBase64,
     required String cipher,

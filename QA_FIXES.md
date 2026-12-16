@@ -1259,3 +1259,67 @@ Studio tests 45/45 (new fhe_inspect_test.dart 6/6). NOT
 verified: live node responses in the panel and on-device
 rendering (rides Abdurahman's Studio install; devnet PVAC lane
 state unchanged by this read-only surface).
+
+## 36. Circle bridge signed writes: asset_plain / deploy / wallet.send (2026-12-16)
+
+Wave 3 of the bridge expansion (§30 deferred set). Implemented
+the three signed writes with an existing WalletController API to
+reuse — circle.asset_plain (putCircleAsset), circle.deploy
+(deployCircle), wallet.send (send path) — for 38 answered bridge
+methods (36 upstream + 2 local). Confirmation model, stricter
+than upstream webcli (session grant layered under a per-call PIN
+prompt): no read scope and no cached grant for any write; every
+write is validated and frozen into a prepared value in
+lib/utils/circle_bridge_policy.dart BEFORE the prompt, the native
+dialog shows that exact value (requesting circle, signing
+wallet, network, target/path/content-type/size/SHA-256/tx-count,
+profile, or recipient — plus exact fee, amount and total debit,
+with upstream's >5x-reference fee warning), and execution signs
+the prepared value, never a re-read of page input. Denial throws
+upstream's cancellation shape ('circle deploy cancelled',
+'circle asset upload cancelled', 'wallet.send cancelled') and is
+final for the call. Prompts serialize on the existing dialog
+chain behind a bounded gate (4 pending; past that,
+'wallet approval queue full'). Watch-only / no wallet is refused
+before any prompt; the signing wallet is re-checked after the
+dialog ('wallet session changed' aborts). program.call moved
+onto the same model: watch-only pre-check, target-override
+denial, amount/params validation, exact fee resolved before the
+dialog and signed as shown.
+Per method: asset_plain mirrors upstream preparePlainAsset
+(canonical path, traversal/reserved /.octra/ refusal, strict
+MIME, identity encoding, canonical base64, 32 MiB cap), target
+pinned to the opened circle or a circle this browser session
+created via circle.deploy (upstream bridgeCreatedCircleIds;
+ours resets with the page), owner-checked against circle_info
+for the opened circle, sealed targets refuse plain uploads
+up front; fee total is exact table math including chunk +
+manifest puts (manifest length computed from a same-shape
+manifest; 2,306,867 B = 245,000 ou, the wave-7 live total).
+putCircleAsset now returns its put tx hashes (callers may
+ignore). deploy: public/sealed profile only, fixed 200,000 ou,
+created id recorded only on success. wallet.send: strict
+oct+44 recipient, message refused (upstream), amount parsed
+exactly from decimal text (never a double — 1.005 OCT signs
+1005000 ou, not the double-drifted 1004999) via new
+sendTransactionExact; page-chosen fee bounded 1..10,000,000 ou
+(upstream paymentTerms), else node-recommended.
+Still deferred (40, documented in the policy table):
+compute.request (signed quote, no compute controller API);
+low-level runtime writes (*.put, object.* writes,
+key.grant/extend/revoke/erase, outbox.open, ingress.commit,
+relay.claim/cancel — no controller API; each needs its own
+signed-payload design, not a grant); the FHE surface
+(fhe.decrypt is plaintext disclosure — upstream itself throws
+'circle plaintext disclosure disabled'; the rest have no
+controller API and need CPU/confirmation design); the relay
+membrane (no local service); program.abi (upstream disables).
+Verified locally: wallet analyze clean, Studio analyze clean,
+wallet tests 75/75 (circle_bridge_policy_test.dart 17/17: write
+classification holds no read scope, gate bounds, target pinning,
+traversal/reserved/MIME/body rejection, exact direct+chunked
+fees, deploy profile, exact amount parsing, fee bounds/warning,
+confirmation text carries every signed value), Studio tests
+45/45. NOT verified: live node writes through the bridge (no
+circle exercising them yet; devnet spend needs Abdurahman's
+go), on-device confirmation dialogs.

@@ -1947,6 +1947,44 @@ class WalletController extends ChangeNotifier {
   Future<RpcResponse> sendTransaction(
       String to, double amount, String? msg) async {
     if (currentWallet == null) return RpcResponse(0, "", null);
+    final feeRaw = await recommendedFeeRaw('standard');
+    return _sendStandardExact(
+      to: to,
+      amountRawOu: BigInt.from((amount * 1000000).toInt()),
+      feeOu: int.tryParse(feeRaw) ?? 1000,
+      msg: msg,
+    );
+  }
+
+  /// Exact-amount standard transfer for the circle bridge
+  /// `wallet.send`: amount and fee are the exact integers the
+  /// user confirmed in the native dialog — no double ever
+  /// touches them, so the signed values cannot drift from the
+  /// shown values by rounding.
+  Future<RpcResponse> sendTransactionExact({
+    required String to,
+    required BigInt amountRawOu,
+    required int feeOu,
+  }) {
+    final wallet = currentWallet;
+    if (wallet == null || wallet.watchOnly) {
+      throw StateError('No signing wallet loaded.');
+    }
+    return _sendStandardExact(
+      to: to,
+      amountRawOu: amountRawOu,
+      feeOu: feeOu,
+      msg: null,
+    );
+  }
+
+  Future<RpcResponse> _sendStandardExact({
+    required String to,
+    required BigInt amountRawOu,
+    required int feeOu,
+    required String? msg,
+  }) async {
+    if (currentWallet == null) return RpcResponse(0, "", null);
     final wallet = currentWallet!;
 
     // Refresh nonce first
@@ -1974,13 +2012,12 @@ class WalletController extends ChangeNotifier {
     }
 
     final txNonce = currentNonce + 1;
-    final feeRaw = await recommendedFeeRaw('standard');
     final payload = <String, dynamic>{
       "from": wallet.address,
       "to_": to, // Note: cli.py uses 'to_' (line 502)
-      "amount": (amount * 1000000).toInt().toString(),
+      "amount": amountRawOu.toString(),
       "nonce": txNonce,
-      "ou": feeRaw,
+      "ou": feeOu.toString(),
       "timestamp": (DateTime.now().millisecondsSinceEpoch / 1000).toDouble(),
       "op_type": "standard",
     };
@@ -2669,7 +2706,9 @@ class WalletController extends ChangeNotifier {
   /// Publishes one public asset to a circle. Assets over 2 MiB are
   /// split into `/.octra/chunks/...` resources plus a manifest, the
   /// layout webcli uses and the circle browser reassembles.
-  Future<void> putCircleAsset({
+  /// Returns the put transaction hashes in submission order (the
+  /// manifest / direct put last); existing callers may ignore it.
+  Future<List<String>> putCircleAsset({
     required String circleId,
     required String path,
     required Uint8List bytes,
@@ -2693,9 +2732,10 @@ class WalletController extends ChangeNotifier {
         feeOu: circleAssetFeeOu(bytes.length),
       );
       _throwIfRpcError(res, 'Upload of $normalized');
-      return;
+      return [txHashOf(res) ?? ''];
     }
     final digest = crypto_hash.sha256.convert(bytes).toString();
+    final txHashes = <String>[];
     final chunks = <Map<String, dynamic>>[];
     var index = 0;
     for (var offset = 0;
@@ -2715,6 +2755,7 @@ class WalletController extends ChangeNotifier {
         feeOu: circleAssetFeeOu(chunk.length),
       );
       _throwIfRpcError(res, 'Upload of chunk $index');
+      txHashes.add(txHashOf(res) ?? '');
       chunks.add({
         'path': chunkPath,
         'size_bytes': chunk.length.toString(),
@@ -2743,6 +2784,8 @@ class WalletController extends ChangeNotifier {
       feeOu: circleAssetFeeOu(manifestBytes.length),
     );
     _throwIfRpcError(res, 'Upload of the manifest for $normalized');
+    txHashes.add(txHashOf(res) ?? '');
+    return txHashes;
   }
 
   /// Publishes one asset to a sealed circle: the bytes are

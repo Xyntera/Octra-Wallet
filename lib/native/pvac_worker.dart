@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../utils/pvac_ser.dart';
 import '../utils/stealth.dart';
 import 'octra_core_bridge.dart';
 
@@ -95,6 +96,9 @@ class PvacWorker {
     required String currentCipher,
     required int currentBalanceRaw,
   }) {
+    // pvac_ser gate (defense in depth; wallet read sites check
+    // too): never queue proofs over a wrong-profile cipher.
+    validatePvacCipherForProfile(currentCipher, pvacProfile);
     return _enqueue({
       'op': 'decrypt_balance',
       'private_key_b64': privateKeyBase64,
@@ -115,6 +119,7 @@ class PvacWorker {
     required String currentCipher,
     required int currentBalanceRaw,
   }) async {
+    validatePvacCipherForProfile(currentCipher, pvacProfile);
     // Stealth fields (ephemeral key, tag, claim pub, encrypted
     // amount) are computed by the Rust/Dart glue layer; the C++
     // core only does the PVAC delta cipher + proofs. A bad

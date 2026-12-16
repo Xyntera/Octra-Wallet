@@ -27,6 +27,7 @@ pub mod derivation;
 pub mod ed25519;
 pub mod eip55;
 pub mod ffi;
+pub mod pvac_ser;
 pub mod sealed;
 pub mod stealth;
 pub mod tx;

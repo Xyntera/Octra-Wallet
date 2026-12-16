@@ -120,6 +120,10 @@ typedef _DeriveChildC = Int32 Function(
 typedef _DerivePathC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint32>,
     Size, Pointer<Uint8>, Pointer<Uint8>);
 typedef _Ed25519PubkeyC = Int32 Function(Pointer<Uint8>, Pointer<Uint8>);
+typedef _PvacValidateCipherC = Int32 Function(
+    Pointer<Uint8>, Size, Int32, Pointer<Uint8>);
+typedef _PvacValidatePubkeyC = Int32 Function(
+    Pointer<Uint8>, Size, Pointer<Uint8>, Pointer<Uint8>);
 typedef _StealthViewKeypairC = Int32 Function(
     Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>);
 typedef _StealthSendFieldsC = Int32 Function(
@@ -279,6 +283,13 @@ class OctraRustCore {
         _ed25519PublicKey = lib.lookupFunction<_Ed25519PubkeyC,
             int Function(Pointer<Uint8>, Pointer<Uint8>)>(
             'octra_core_ed25519_public_key'),
+        _pvacValidateCipher = lib.lookupFunction<_PvacValidateCipherC,
+            int Function(Pointer<Uint8>, int, int, Pointer<Uint8>)>(
+            'octra_core_pvac_validate_cipher'),
+        _pvacValidatePubkey = lib.lookupFunction<_PvacValidatePubkeyC,
+            int Function(
+                Pointer<Uint8>, int, Pointer<Uint8>, Pointer<Uint8>)>(
+            'octra_core_pvac_validate_pubkey'),
         _stealthViewKeypair = lib.lookupFunction<_StealthViewKeypairC,
             int Function(Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>)>(
             'octra_core_stealth_view_keypair'),
@@ -454,6 +465,10 @@ class OctraRustCore {
       _ed25519Sign;
   final int Function(Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>)
       _stealthViewKeypair;
+  final int Function(Pointer<Uint8>, int, int, Pointer<Uint8>)
+      _pvacValidateCipher;
+  final int Function(Pointer<Uint8>, int, Pointer<Uint8>, Pointer<Uint8>)
+      _pvacValidatePubkey;
   final int Function(
       Pointer<Uint8>,
       Pointer<Uint8>,
@@ -988,5 +1003,42 @@ class OctraRustCore {
           Uint8List.fromList(blinding.asTypedList(32)),
           Uint8List.fromList(claimSecret.asTypedList(32)),
         );
+      });
+
+  // ── pvac_ser validation gate (PVAC glue plan item 3) ─────────
+  // Typed failures throw OctraRustCoreException (-120..-126);
+  // the helper layer (lib/utils/pvac_ser.dart) converts them to
+  // PvacSerException and owns the Dart fallback.
+
+  /// Validates a pvac_ser cipher for [profile]
+  /// ('legacy' | 'extended'); returns its version. The Dec 5
+  /// gate: wrong-profile versions throw instead of reaching a
+  /// stack that would silently mis-decode them.
+  int pvacValidateCipher(Uint8List raw, String profile) =>
+      using((alloc) {
+        final version = alloc<Uint8>();
+        final status = _pvacValidateCipher(
+          _copyBytes(raw, alloc),
+          raw.length,
+          profile == 'extended' ? 1 : 0,
+          version,
+        );
+        if (status != 0) _throw(status);
+        return version.value;
+      });
+
+  /// Validates a pvac_ser pubkey (raw or compress-packed);
+  /// returns (version, compressed).
+  (int, bool) pvacValidatePubkey(Uint8List raw) => using((alloc) {
+        final version = alloc<Uint8>();
+        final compressed = alloc<Uint8>();
+        final status = _pvacValidatePubkey(
+          _copyBytes(raw, alloc),
+          raw.length,
+          version,
+          compressed,
+        );
+        if (status != 0) _throw(status);
+        return (version.value, compressed.value != 0);
       });
 }

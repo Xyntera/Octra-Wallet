@@ -24,6 +24,9 @@
 //! - vault: -30 decrypt failed, -31 invalid payload
 //! - stealth: -110 low-order peer key, -111 invalid recipient
 //!   Ed25519 public key
+//! - pvac_ser: -120 bad magic, -121 bad version, -122 wrong
+//!   profile version, -123 wrong tag, -124 truncated/trailing,
+//!   -125 structural/count/limit, -126 compressed-blob error
 //! - generic: -100 null/invalid argument, -101 invalid UTF-8
 
 use std::cell::RefCell;
@@ -1050,6 +1053,93 @@ pub unsafe extern "C" fn octra_core_stealth_scan_one(
                 1
             }
             None => 0,
+        }
+    }))
+    .unwrap_or(-100)
+}
+
+// ── pvac_ser parser/validator ─────────────────────────────────────
+
+fn pvac_ser_code(e: &crate::pvac_ser::PvacSerError) -> i32 {
+    use crate::pvac_ser::PvacSerError as E;
+    set_last_error(e.to_string());
+    match e {
+        E::BadMagic => -120,
+        E::BadVersion(_) => -121,
+        E::WrongProfileVersion { .. } => -122,
+        E::WrongTag { .. } => -123,
+        E::Truncated | E::TrailingBytes => -124,
+        E::CompressedBadHeader
+        | E::CompressedTooLarge
+        | E::CompressedExpansionRatio
+        | E::CompressedSizeMismatch => -126,
+        _ => -125,
+    }
+}
+
+/// Validate a pvac_ser cipher for a profile (0 = legacy,
+/// 1 = extended) -> status; writes the cipher version to
+/// `out_version` on success. This is the Dec 5 gate: a legacy
+/// v1/v2 cipher handed to the extended profile (or vice versa)
+/// fails here with -122 instead of mis-decoding in C++.
+///
+/// # Safety
+/// `data` valid for `len` bytes; `out_version` writable or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_pvac_validate_cipher(
+    data: *const u8,
+    len: usize,
+    profile: i32,
+    out_version: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(raw) = copy_out(data, len) else { return -100 };
+        let profile = match profile {
+            0 => crate::pvac_ser::PvacProfile::Legacy,
+            1 => crate::pvac_ser::PvacProfile::Extended,
+            _ => {
+                set_last_error("unknown pvac profile code".into());
+                return -100;
+            }
+        };
+        match crate::pvac_ser::validate_cipher_for_profile(&raw, profile) {
+            Ok(cipher) => {
+                if !out_version.is_null() {
+                    *out_version = cipher.version;
+                }
+                0
+            }
+            Err(e) => pvac_ser_code(&e),
+        }
+    }))
+    .unwrap_or(-100)
+}
+
+/// Validate a pvac_ser pubkey (raw or compress-packed) ->
+/// status; writes version / compressed flag on success.
+///
+/// # Safety
+/// `data` valid for `len` bytes; outs writable or null.
+#[no_mangle]
+pub unsafe extern "C" fn octra_core_pvac_validate_pubkey(
+    data: *const u8,
+    len: usize,
+    out_version: *mut u8,
+    out_compressed: *mut u8,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(raw) = copy_out(data, len) else { return -100 };
+        match crate::pvac_ser::parse_pubkey(&raw) {
+            Ok(pk) => {
+                if !out_version.is_null() {
+                    *out_version = pk.version;
+                }
+                if !out_compressed.is_null() {
+                    *out_compressed = pk.compressed as u8;
+                }
+                0
+            }
+            Err(e) => pvac_ser_code(&e),
         }
     }))
     .unwrap_or(-100)

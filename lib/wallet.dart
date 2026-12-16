@@ -20,6 +20,7 @@ import 'utils/circle_bridge_policy.dart';
 import 'utils/circle_sealed.dart';
 import 'utils/ed25519.dart';
 import 'utils/eth_address.dart';
+import 'utils/pvac_ser.dart';
 import 'utils/vault.dart';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -4015,6 +4016,27 @@ class WalletController extends ChangeNotifier {
     final remote = await rpc.getPvacPubkeyRpc(wallet.address);
     final remotePvacPubkey = remote?['pvac_pubkey']?.toString();
 
+    // pvac_ser gate: a registered key that does not even parse
+    // is a different problem from a different-seed key — say so
+    // honestly instead of reporting a seed conflict. Any
+    // version is accepted here (legacy keys legitimately exist
+    // on extended nodes mid-migration); only structure is
+    // checked, and only when it differs from our local key.
+    if (remotePvacPubkey != null &&
+        remotePvacPubkey.isNotEmpty &&
+        remotePvacPubkey != 'null' &&
+        remotePvacPubkey != localPvacPubkey) {
+      try {
+        validatePvacPubkeyBase64(remotePvacPubkey);
+      } on PvacSerException catch (e) {
+        lastPvacRegistrationError =
+            'The PVAC key registered for this address is malformed '
+            '($e). Private features cannot use it.';
+        _setPvacKeyState('conflict');
+        return false;
+      }
+    }
+
     // On an extended node, read the account's migration status once:
     // it distinguishes a legacy-key account (guided stop) from a
     // genuine different-seed conflict, and the key_switch route
@@ -4333,6 +4355,13 @@ class WalletController extends ChangeNotifier {
           '0';
       if (cipher.isEmpty || cipher == '0') return;
 
+      // pvac_ser gate (glue plan item 3): refuse malformed or
+      // wrong-profile ciphers before they reach the native
+      // stack — the extended core silently mis-decodes legacy
+      // ciphers instead of erroring (2026-12-05). Throws into
+      // the catch below, keeping the last good balance.
+      validatePvacCipherForProfile(cipher, activePvacProfile);
+
       // Run fheDecrypt directly via nativeCore (not through the serial PVAC
       // worker queue) so it is never blocked behind a queued registerPubkey.
       // fheDecrypt is fast (<500 ms) so a brief main-isolate call is fine.
@@ -4380,10 +4409,20 @@ class WalletController extends ChangeNotifier {
       publicKeyBase64,
     );
     final cipher = balance?['cipher']?.toString();
-    if (cipher != null && cipher.isNotEmpty) return cipher;
+    if (cipher != null && cipher.isNotEmpty) {
+      // pvac_ser gate: this cipher becomes current_cipher for
+      // decrypt/stealth-send proofs; refuse wrong-profile or
+      // malformed bytes here with an honest error.
+      validatePvacCipherForProfile(cipher, activePvacProfile);
+      return cipher;
+    }
 
     final cipherResult = await rpc.getEncryptedCipherRpc(wallet.address);
-    return cipherResult?['cipher']?.toString();
+    final fallbackCipher = cipherResult?['cipher']?.toString();
+    if (fallbackCipher != null && fallbackCipher.isNotEmpty) {
+      validatePvacCipherForProfile(fallbackCipher, activePvacProfile);
+    }
+    return fallbackCipher;
   }
 
   Future<Map<String, dynamic>> _buildSelfPrivacyTx({

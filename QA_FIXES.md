@@ -1620,3 +1620,57 @@ builds (Android/iOS/macOS/Windows scripts edited, only host
 built locally; CI at next release pass is the proof), live
 stealth send/scan against a node (devnet PVAC lane dead,
 mainnet state-testing off-limits), on-device.
+
+## 43. PVAC glue plan item 3: pvac_ser parser/validator gate in Rust (2026-12-16)
+
+Read-only serialization parser in the Rust crate
+(`src/pvac_ser.rs`, no FHE math; C++ still does all crypto):
+full pvac_ser v1-v5 cipher parse mirroring the extended
+pvac_serialize.hpp reader (slot/cell limits, layer layouts per
+version, canonical Fp, Ristretto PC/R_PC validity, bitvec
+bounds, structure rules, trailing bytes), pubkey parse raw or
+compress-packed (faithful pvac_compress range-decoder unpack
+port with the C++ size/ratio guards; dimensions, H widths,
+UBK permutation pair, circuit-PRF profile), typed errors
+throughout (FFI -120..-126), and byte-identical
+re-serialization. The headline error is WrongProfileVersion:
+legacy accepts v1/v2, extended v3-v5, so a legacy cipher can
+no longer reach the extended stack that silently mis-decodes
+it (Dec 5), nor an extended cipher the legacy stack.
+Dart helper `lib/utils/pvac_ser.dart` with a full Dart fallback
+parser for ciphers and raw pubkeys; documented fallback
+shallowness: Ristretto point validity and compress-packed
+pubkey unpack are Rust-side only (C++ still rejects downstream;
+packed keys get header/declared-size checks in Dart).
+Gate wiring (audit of chain PVAC read sites):
+_fetchEncryptedBalance validates the RPC cipher for the active
+profile before fhe_decrypt; _fetchEncryptedCipher validates
+both return paths (cipher becomes current_cipher for
+decrypt/stealth proofs); PvacWorker decryptBalance and
+stealthPrepareSend re-validate currentCipher against the
+worker profile (defense in depth); the registration flow
+structurally validates a differing remote pvac_pubkey and
+reports "registered key is malformed" instead of a seed
+conflict (any version accepted — legacy keys legitimately
+exist on extended nodes mid-migration). Stealth outputs were
+already shape-checked in the scan loop (item 2); proofs are
+only ever produced locally, never parsed from chain, so they
+are out of scope.
+Verified: corpus v1-v5 parse + byte-identical round-trip and
+profile-gate matrix in crate tests (5/5, fixtures copied from
+native/cpp/vectors/corpus with hash pinning in the Dart test),
+malformed corpus rejected typed on both paths (bad
+magic/version/tag, truncated, trailing, invalid Ristretto
+point, slot limits, bad UBK permutation, bad circuit profile,
+compressed guards), synthetic pubkeys v1-v5 round-trip both
+paths, and — one-off locally, not committed as a fixture —
+real C++ register_pubkey outputs for both profiles
+(3,069,697 B legacy v2 / 3,074,426 B extended v5, compressed)
+unpack, parse (B=337, m=8192, n=16384) and re-serialize
+byte-identically through the Rust parser. Dart gate test 8/8,
+cargo all suites green, wallet 125/125 Rust-loaded, Studio
+54/54, analyze clean both. NOT verified: live chain cipher/
+pubkey through the gate against a node (devnet PVAC lane
+dead; mainnet read-only probe not attempted since local
+real-key proof covers the format), on-device timing of the
+3 MB packed-pubkey parse in release Rust.

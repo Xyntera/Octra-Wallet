@@ -1746,3 +1746,18 @@ gate tightening, fee orders. Beta.7 release notes must say:
 mainnet sending restored via domain-separated signing; a send
 against a mismatched/old mainnet endpoint now refuses with an
 explanation instead of submitting a doomed transaction.
+
+## 45. Beta.7 cut (2026-12-21)
+
+Release commit bumps Wallet to 1.5.0-beta.7+20 and
+OctraStudio to 1.1.0-beta.6+7, sets .github/release-version
+to v1.5.0-beta.7 and adds
+docs/release-notes-v1.5.0-beta.7.md covering the PVAC glue
+plan (sections 41-43) and the signing-domain sync
+(section 44). This is the release pass: the commit runs
+Actions (no [skip ci]), the annotated v1.5.0-beta.7 tag
+triggers the Release workflow, and CI is the per-platform
+proof of the OpenSSL/TweetNaCl removal and the
+vector-harness step. Mainnet acceptance of opening
+signatures remains proven only by the first real mainnet
+send; no state-changing mainnet call was made for this cut.

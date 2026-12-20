@@ -15,6 +15,7 @@ import 'native/pvac_worker.dart';
 import 'rpc.dart';
 import 'models.dart';
 import 'pvac_capability.dart';
+import 'tx_signing.dart';
 import 'utils/derivation.dart' as crypto_utils;
 import 'utils/circle_bridge_policy.dart';
 import 'utils/circle_sealed.dart';
@@ -264,6 +265,78 @@ class WalletController extends ChangeNotifier {
     future.whenComplete(() => _pvacCapabilityInFlight.remove(endpoint));
     return future;
   }
+  /// Signing-profile answers cached per endpoint + network
+  /// profile, mirroring the PVAC capability cache: a node's answer
+  /// is kept for the session, a no-answer fallback expires quickly
+  /// so a briefly unreachable node gets re-probed. Refusals are
+  /// never cached — every send re-checks a mismatched endpoint.
+  final Map<String, TxSigningDecision> _txSigningByEndpoint = {};
+  final Map<String, DateTime> _txSigningAt = {};
+  final Map<String, Future<TxSigningDecision>> _txSigningInFlight = {};
+
+  /// The signing decision for the current endpoint, if probed yet.
+  TxSigningDecision? get currentTxSigningDecision =>
+      _txSigningByEndpoint['$rpcBaseUrlSync|$_networkProfileCache'];
+
+  /// Probes the connected node (`octra_runtimeVersion`) for its
+  /// transaction signing profile and resolves it against the
+  /// wallet pin. Throws [TxSigningRefusal] when the endpoint
+  /// reports a different chain/domain, or when mainnet does not
+  /// report the opening profile — signing must not proceed then.
+  /// Every transaction signature routes through this (see
+  /// [_signTxPayload], the single choke point for transfers,
+  /// program/circle ops, key_switch, bridge, swap, private ops,
+  /// bridge runtime writes, agent and Studio sends).
+  Future<TxSigningDecision> refreshTxSigningDecision({
+    bool force = false,
+  }) {
+    final endpoint = rpcBaseUrlSync;
+    final profile = _networkProfileCache;
+    final key = '$endpoint|$profile';
+    final cached = _txSigningByEndpoint[key];
+    final cachedAt = _txSigningAt[key];
+    if (!force && cached != null && cachedAt != null) {
+      final age = DateTime.now().difference(cachedAt);
+      if (cached.fromNode || age < const Duration(seconds: 60)) {
+        return Future.value(cached);
+      }
+    }
+    final inFlight = _txSigningInFlight[key];
+    if (inFlight != null) return inFlight;
+    final client = rpc;
+    final pin = profile == 'devnet'
+        ? (chainId: kDevnetChainId, domain: kDevnetSigningDomain)
+        : (chainId: kMainnetChainId, domain: kMainnetSigningDomain);
+    final future = () async {
+      Map<String, dynamic>? runtime;
+      try {
+        final res = await client.rpcCall('octra_runtimeVersion', []);
+        final result = client.rpcResult(res);
+        if (result is Map) runtime = Map<String, dynamic>.from(result);
+      } catch (e) {
+        debugPrint('Tx signing profile probe failed: $e');
+      }
+      // Throws TxSigningRefusal on mismatch / mainnet without the
+      // opening profile; refusals are deliberately not cached.
+      final decision = txSigningDecision(
+        runtimeVersion: runtime,
+        pinChainId: pin.chainId,
+        pinDomain: pin.domain,
+      );
+      // Only cache under the endpoint/profile we probed; a network
+      // switch mid-probe must not poison the new endpoint.
+      _txSigningByEndpoint[key] = decision;
+      _txSigningAt[key] = DateTime.now();
+      if (key == '$rpcBaseUrlSync|$_networkProfileCache') {
+        notifyListeners();
+      }
+      return decision;
+    }();
+    _txSigningInFlight[key] = future;
+    future.whenComplete(() => _txSigningInFlight.remove(key));
+    return future;
+  }
+
   String get networkProfileSync => _networkProfileCache;
   String get activeNetworkLabelSync => isDevnetSync ? 'Devnet' : 'Mainnet';
   String get mainnetRpcBaseUrlSync => _mainnetRpcBaseUrlCache;
@@ -4495,8 +4568,19 @@ class WalletController extends ChangeNotifier {
       throw StateError(
           'Selected wallet address does not match its private key');
     }
-    final signature =
-        await _signMessageBase64(wallet, _canonicalTxJson(payload));
+    // Capability-gated signing format: domain-separated bytes
+    // when the node reports the opening profile (mainnet today),
+    // the historical canonical JSON where it does not (devnet /
+    // old nodes). Refuses outright on a profile mismatch.
+    final decision = await refreshTxSigningDecision();
+    final signature = await _signBytesBase64(
+      wallet,
+      txBytesToSign(
+        decision: decision,
+        opType: (payload["op_type"] ?? "standard").toString(),
+        canonicalJson: _canonicalTxJson(payload),
+      ),
+    );
     final publicKeyBase64 = await _walletPublicKeyBase64(wallet);
     final signed = Map<String, dynamic>.from(payload);
     signed["signature"] = signature;
@@ -4531,10 +4615,16 @@ class WalletController extends ChangeNotifier {
     return base64Encode(await ed25519PublicKey(privKeyBytes));
   }
 
-  Future<String> _signMessageBase64(Wallet wallet, String message) async {
+  /// Signs a non-transaction message (encrypted-balance request,
+  /// circle read auth, PVAC registration, relay subject). Upstream
+  /// does not domain-separate these; only transaction signatures
+  /// carry the signing domain (see lib/tx_signing.dart).
+  Future<String> _signMessageBase64(Wallet wallet, String message) =>
+      _signBytesBase64(wallet, utf8.encode(message));
+
+  Future<String> _signBytesBase64(Wallet wallet, List<int> bytes) async {
     final privKeyBytes = base64Decode(wallet.privateKeyBase64);
-    return base64Encode(
-        await ed25519Sign(privKeyBytes, utf8.encode(message)));
+    return base64Encode(await ed25519Sign(privKeyBytes, bytes));
   }
 
   // ── Portfolio ────────────────────────────────────────────────────────────
